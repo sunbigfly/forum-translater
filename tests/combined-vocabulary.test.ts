@@ -6,6 +6,7 @@ import { TranslationCache, TranslationService } from '../src/translation/service
 import { normalizeVocabulary } from '../src/vocabulary';
 import { mountVocabulary } from '../src/vocabulary-ui';
 import { CombinedVocabulary } from '../src/translation/combined-vocabulary';
+import { readTranslationMetrics } from '../src/translation/metrics';
 
 const source = 'A substantial epistemological challenge.';
 const selected = ['substantial', 'epistemological'].map((word, index) => ({ section: 'section_0', word, ipa: '/test/', meaning: '挑战', level: index ? 'CET6+' : '固定CET6' }));
@@ -35,38 +36,46 @@ it('keeps streamed word order stable across sections and isolates different post
   expect(other).toHaveBeenCalledWith([]);
 });
 
-it('streams text and vocabulary from one request, keeps it alive for words, and restores both after reload', async () => {
-  let transport: GmRequestOptions | undefined;
-  const abort = vi.fn();
-  const request = vi.fn((options: GmRequestOptions) => { transport = options; return { abort }; });
+it('requests vocabulary after translation using the same prefix and restores both after reload', async () => {
+  const transports: GmRequestOptions[] = [];
+  const request = vi.fn((options: GmRequestOptions) => { transports.push(options); return { abort: vi.fn() }; });
   vi.stubGlobal('GM_xmlhttpRequest', request);
   const anchor = document.createElement('div'); document.body.append(anchor);
   const cleanup = mountVocabulary(anchor, source, 'https://x.com/home', service);
-  const partial = vi.fn(); let finished = false;
-  const promise = service.section(source, 'post', 'visible', new AbortController().signal, partial, { post: source, before: '', after: '' }).then(text => { finished = true; return text; });
+  const partial = vi.fn();
+  const promise = service.section(source, 'post', 'visible', new AbortController().signal, partial, { post: source, before: '', after: '' });
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
-  let responseText = event('{"section_0":"一个重大认识论挑战。","vocabulary":[');
-  transport?.onprogress?.({ status: 200, responseText });
-  await Promise.resolve();
+  transports[0]?.onprogress?.({ status: 200, responseText: event('{"section_0":"一个重大认识论挑战。"}') });
+  expect(await promise).toBe('一个重大认识论挑战。');
   expect(partial).toHaveBeenCalledWith('一个重大认识论挑战。');
-  expect(finished).toBe(false); expect(abort).not.toHaveBeenCalled();
   const host = document.querySelector<HTMLElement>('[data-ft-owned="learning"]');
   expect(host?.hidden).toBe(true);
-  responseText += event(JSON.stringify(selected[0]));
-  transport?.onprogress?.({ status: 200, responseText });
+  service.scheduleVocabulary(source, '一个重大认识论挑战。');
+  service.scheduleVocabulary(source, '一个重大认识论挑战。');
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  const translationBody = JSON.parse(typeof transports[0]?.data === 'string' ? transports[0].data : '{}') as { prompt_cache_key?: string; input: { content: string }[] };
+  const vocabularyBody = JSON.parse(typeof transports[1]?.data === 'string' ? transports[1].data : '{}') as { prompt_cache_key?: string; input: { content: string }[] };
+  expect(vocabularyBody.prompt_cache_key).toBe(translationBody.prompt_cache_key);
+  expect(vocabularyBody.input.slice(0, 2)).toEqual(translationBody.input.slice(0, 2));
+  expect(vocabularyBody.input[2]?.content).not.toBe(translationBody.input[2]?.content);
+  let responseText = event(`[${JSON.stringify(selected[0])}`);
+  transports[1]?.onprogress?.({ status: 200, responseText });
   await vi.waitFor(() => expect(host?.shadowRoot?.querySelectorAll('.word-row')).toHaveLength(1));
-  expect(host?.hidden).toBe(false); expect(finished).toBe(true); expect(abort).not.toHaveBeenCalled();
-  responseText += event(`,${JSON.stringify(selected[1])}]}`);
-  transport?.onprogress?.({ status: 200, responseText });
-  expect(await promise).toBe('一个重大认识论挑战。');
+  expect(host?.hidden).toBe(false);
+  responseText += event(`,${JSON.stringify(selected[1])}]`);
+  transports[1]?.onprogress?.({ status: 200, responseText });
+  responseText += `data: ${JSON.stringify({ type: 'response.completed', response: { usage: { input_tokens: 1200, input_tokens_details: { cached_tokens: 1024 } } } })}\n\n`;
+  transports[1]?.onprogress?.({ status: 200, responseText });
   await vi.waitFor(() => expect(host?.shadowRoot?.querySelectorAll('.word-row')).toHaveLength(2));
-  expect(request).toHaveBeenCalledOnce(); expect(abort).toHaveBeenCalledOnce();
+  expect(readTranslationMetrics().samples.filter(sample => sample.kind === 'vocabulary').at(-1)?.cachedTokens).toBe(1024);
+  expect(request).toHaveBeenCalledTimes(2);
   cleanup(); service.destroy();
   service = new TranslationService(settings, new TranslationCache());
   const restored = vi.fn(); const stop = service.watchVocabulary(source, restored);
   expect(restored.mock.calls[0]?.[0]).toHaveLength(2);
   expect(await service.section(source, 'post', 'visible', new AbortController().signal, undefined, { post: source, before: '', after: '' })).toBe('一个重大认识论挑战。');
-  expect(request).toHaveBeenCalledOnce(); stop();
+  service.scheduleVocabulary(source, '一个重大认识论挑战。');
+  expect(request).toHaveBeenCalledTimes(2); stop();
 });
 
 it('hides empty vocabulary and does not launch a fallback request', async () => {

@@ -3,7 +3,7 @@ import { normalizeVocabulary, type VocabularyWord } from '../vocabulary';
 const CACHE = 'ft:combined-vocabulary:v1';
 interface Part { words: VocabularyWord[]; complete: boolean }
 interface Post { expires: number; parts: Map<string, Part>; order: string[] }
-/** Vocabulary shares the translation request and survives cached text and DOM remounts. */
+/** Persist and publish vocabulary across cached text and DOM remounts. */
 export class CombinedVocabulary {
   private posts = new Map<string, Post>();
   private listeners = new Map<string, Set<(words: VocabularyWord[]) => void>>();

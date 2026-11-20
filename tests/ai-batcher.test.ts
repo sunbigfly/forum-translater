@@ -151,17 +151,18 @@ it('groups more than six paragraphs by post and preserves paragraph order', asyn
   requests.push(batcher.request('b', { text: 'Post B', group: 'post-b' }, 'visible', signal, vi.fn()));
   await vi.advanceTimersByTimeAsync(25); await Promise.all(requests);
   const calls = vi.mocked(translateAiBatch).mock.calls;
-  expect(calls).toHaveLength(1);
-  expect(calls[0]?.[0].map(section => section.text)).toEqual(['A0', 'A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'Post B']);
+  expect(calls.map(call => call[0].map(section => section.text))).toEqual([
+    ['A0'], ['Post B'], ['A1', 'A2', 'A3', 'A4', 'A5', 'A6'],
+  ]);
   batcher.destroy(); tasks.destroy();
 });
 it('caps batches at sixteen targets and keeps prefetch separate', async () => {
   vi.useFakeTimers(); const tasks = new TranslationTaskManager({ maxConcurrent: 4 });
   const batcher = new AiBatcher({ ...DEFAULTS.ai, baseUrl: 'https://example.com/v1', apiKey: 'test-only', model: 'test' }, tasks);
   vi.mocked(translateAiBatch).mockImplementation(sections => Promise.resolve(sections.map(section => section.text)));
-  const requests = Array.from({ length: 18 }, (_, i) => batcher.request(String(i), { text: String(i), group: String(i) }, i === 17 ? 'prefetch' : 'visible', new AbortController().signal, vi.fn()));
+  const requests = Array.from({ length: 18 }, (_, i) => batcher.request(String(i), { text: String(i), group: String(i) }, i === 17 ? 'visible' : 'prefetch', new AbortController().signal, vi.fn()));
   await vi.advanceTimersByTimeAsync(25); await Promise.all(requests);
-  expect(vi.mocked(translateAiBatch).mock.calls.map(call => call[0].length)).toEqual([16, 1, 1]);
+  expect(vi.mocked(translateAiBatch).mock.calls.map(call => call[0].length)).toEqual([1, 16, 1]);
   batcher.destroy(); tasks.destroy();
 });
 it('sends the first visible post separately before larger batches', async () => {
@@ -170,6 +171,6 @@ it('sends the first visible post separately before larger batches', async () => 
   vi.mocked(translateAiBatch).mockImplementation(sections => Promise.resolve(sections.map(section => section.text)));
   const requests = ['other', 'first-a', 'first-b', 'third'].map(key => batcher.request(key, { text: key, group: key.startsWith('first') ? 'first' : key }, 'visible', new AbortController().signal, vi.fn()));
   batcher.setForeground(['first-a', 'first-b']); await vi.advanceTimersByTimeAsync(25); await Promise.all(requests);
-  expect(vi.mocked(translateAiBatch).mock.calls.map(call => call[0].map(section => section.text))).toEqual([['first-a', 'first-b'], ['other', 'third']]);
+  expect(vi.mocked(translateAiBatch).mock.calls.map(call => call[0].map(section => section.text))).toEqual([['first-a'], ['first-b'], ['other'], ['third']]);
   batcher.destroy(); tasks.destroy();
 });

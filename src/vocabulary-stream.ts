@@ -28,12 +28,13 @@ export function requestVocabularyText(url: string, signal: AbortSignal, body: un
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     let settled = false; let handle: { abort(): void } | undefined;
+    let trailingTimer: ReturnType<typeof setTimeout> | undefined;
     let reading = false; let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     const metric = measureRequest('vocabulary');
     const stream = new ResponseStreamDecoder(text => { metric.content(); onPartial(text); }, usage => metric.usage(usage));
     const finish = (error?: Error, text = ''): void => {
       if (settled) return;
-      settled = true; clearTimeout(timer); signal.removeEventListener('abort', abort);
+      settled = true; clearTimeout(timer); clearTimeout(trailingTimer); signal.removeEventListener('abort', abort);
       metric.finish(!error);
       if (error) { reject(error); handle?.abort(); void reader?.cancel().catch(() => undefined); }
       else resolve(text);
@@ -47,7 +48,11 @@ export function requestVocabularyText(url: string, signal: AbortSignal, body: un
         let decoded: unknown;
         try { decoded = JSON.parse(value); } catch { return; }
         if (Array.isArray(decoded)) {
-          finish(undefined, value); handle?.abort(); void reader?.cancel().catch(() => undefined);
+          // Give the final Responses event a chance to report cache usage.
+          // Some compatible providers never send it, so keep the completed array
+          // as a bounded fallback rather than holding a background slot forever.
+          if (stream.done) { finish(undefined, value); handle?.abort(); void reader?.cancel().catch(() => undefined); }
+          else trailingTimer ??= setTimeout(() => { finish(undefined, value); handle?.abort(); void reader?.cancel().catch(() => undefined); }, 1000);
         }
       } catch { finish(new Error('词汇流式响应格式错误')); }
     };
@@ -58,7 +63,11 @@ export function requestVocabularyText(url: string, signal: AbortSignal, body: un
         const isStream = /^\s*(?:event:|data:|:)/.test(response.responseText);
         const text = isStream ? stream.push(response.responseText, true) : decodeResponse(response.responseText);
         if (!isStream) metric.usage((JSON.parse(response.responseText) as { usage?: unknown }).usage);
-        if (isStream && !stream.done) throw new Error('词汇响应未完整结束');
+        if (isStream && !stream.done) {
+          let completeArray = false;
+          try { completeArray = Array.isArray(JSON.parse(text)); } catch { /* An interrupted array is not complete. */ }
+          if (!completeArray) throw new Error('词汇响应未完整结束');
+        }
         finish(undefined, text);
       } catch (error) { finish(error instanceof Error ? error : new Error('词汇响应格式错误')); }
     };

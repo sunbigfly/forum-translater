@@ -26,7 +26,7 @@ function matchTextStyle(target: HTMLElement, source: Element): void {
 }
 export class RedditRuntime {
   private entries = new Map<HTMLElement, Entry>();
-  private longPosts = new XLongPosts();
+  private longPosts = new XLongPosts(remainder => this.onLongPostExpanded(remainder));
   private detached = new Map<Entry, number>();
   private completedParagraphs = new Map<string, string>();
   private nearObserver: IntersectionObserver;
@@ -35,6 +35,8 @@ export class RedditRuntime {
   private roots = new Set<ParentNode>();
   private sequence = 0;
   private destroyed = false;
+  private nativeExpansions = new Map<HTMLElement, number>();
+  private nativeExpansionQueued = false;
   private route = location.href;
   private translationOnly: boolean;
   private tabTitle = new TabTitle();
@@ -74,9 +76,14 @@ export class RedditRuntime {
   }
   private onMutations(records: MutationRecord[]): void {
     let relevant = location.href !== this.route;
+    let expanded = false;
     for (const record of records) {
       const target = record.target instanceof Element ? record.target : record.target.parentElement;
       if (!target || isOwnedMutation(record)) continue;
+      for (const [article, expires] of this.nativeExpansions) {
+        if (expires < Date.now() || !article.isConnected) this.nativeExpansions.delete(article);
+        else if (article.contains(target)) expanded = true;
+      }
       if (record.type === 'childList') {
         for (const node of record.addedNodes) if (node instanceof Element && !node.matches(OWNED)) this.roots.add(node);
       }
@@ -90,7 +97,14 @@ export class RedditRuntime {
         this.roots.add(owner.element);
       } else if (record.type !== 'childList') this.roots.add(target);
     }
-    if (relevant) this.schedule();
+    if (expanded && !this.nativeExpansionQueued) {
+      this.nativeExpansionQueued = true;
+      queueMicrotask(() => {
+        this.nativeExpansionQueued = false;
+        if (this.destroyed) return;
+        for (const [article, expires] of this.nativeExpansions) if (expires >= Date.now() && article.isConnected) this.prioritizeExpanded(article);
+      });
+    } else if (relevant) this.schedule();
   }
   private sourceMatches(entry: Entry): boolean {
     // Catch host mutations even if a promise resolves before the observer callback.
@@ -106,6 +120,11 @@ export class RedditRuntime {
       if (node.closest(OWNED)) return;
       const owner = node.closest('article[data-testid="tweet"],shreddit-comment,.thing.comment,[data-testid="comment"],details');
       if (!owner) continue;
+      if (event.type === 'click' && node.closest('[data-testid="tweet-text-show-more-link"]') && owner instanceof HTMLElement && owner.matches('article[data-testid="tweet"]')) {
+        const expires = Date.now() + 3000;
+        this.nativeExpansions.set(owner, expires);
+        setTimeout(() => { if (this.nativeExpansions.get(owner) === expires) this.nativeExpansions.delete(owner); }, 3000);
+      }
       this.roots.add(owner); this.schedule(); return;
     }
   };
@@ -115,6 +134,22 @@ export class RedditRuntime {
       if (!document.hidden) this.start(entry);
     }
   };
+  private onLongPostExpanded(remainder: HTMLElement): void {
+    if (this.destroyed || !remainder.isConnected || remainder.hidden) return;
+    this.prioritizeExpanded(remainder);
+  }
+  private prioritizeExpanded(root: HTMLElement): void {
+    this.roots.add(root);
+    this.reconcile();
+    for (const entry of this.entries.values()) {
+      if (!root.contains(entry.element) || !isReadable(entry.element)) continue;
+      if (entry.state === 'loading') this.service.promote(entry.owner, 'interactive');
+      else if (entry.state === 'idle' || entry.state === 'error') {
+        this.service.worker.release(`start:${entry.owner}`);
+        this.begin(entry, true);
+      }
+    }
+  }
   private schedule(): void { this.service.worker.render('reconcile', () => this.reconcile(), 16); }
   private updateForeground(): void {
     // IntersectionObserver already supplies visibility. Reading rects while sorting
@@ -277,6 +312,11 @@ export class RedditRuntime {
     const rendered = new Map<number, string>();
     let renderedState: string | undefined;
     let sectionRenderer: TranslationSectionsRenderer | undefined;
+    const scheduleVocabulary = (): void => {
+      if (entry.kind === 'title' || failed.size || !current()) return;
+      const translated = plans.map(plan => entry.completed.get(plan.index) ?? plan.text).join('\n\n');
+      this.service.scheduleVocabulary(postContext, translated);
+    };
     const box = document.createElement('div'); box.dataset.ftOwned = 'translation'; box.className = `ft-translation${this.translationOnly ? ' ft-translation-only' : ''}${entry.kind === 'title' ? ' ft-translation-title' : ''}`;
     if (entry.kind === 'title') {
       const title = entry.element.querySelector('h1,h2,h3') ?? entry.element;
@@ -374,17 +414,17 @@ export class RedditRuntime {
       if (entry.kind === 'title' && pending.size === 0 && failed.size === 0) this.tabTitle.update(snapshot.textContent ?? '', box.textContent ?? '');
       if (failed.size) { const retry = document.createElement('button'); retry.dataset.ftOwned = 'translation-status'; retry.type = 'button'; retry.textContent = '翻译失败 · 点击重试'; retry.onclick = () => { for (const index of [...failed]) void run(index, true); }; box.append(retry); }
     };
-    const priority = entry.visible ? 'visible' : manual ? 'interactive' : 'prefetch';
+    const priority = manual ? 'interactive' : entry.visible ? 'visible' : 'prefetch';
     const run = async (index: number, retry = false): Promise<void> => {
       const plan = plans[index];
       if (!plan || running.has(index) || entry.completed.has(index) || !current()) return;
       if (!translationBlockNeedsTranslation(plan.text.replace(/⟦\d+⟧/g, ''), true)) { pending.delete(index); this.service.worker.render(entry.owner, render); return; }
       running.add(index); failed.delete(index); failureReasons.delete(index); pending.add(index); if (!previews.has(index)) translations.delete(index);
       entry.controller = controller; entry.state = 'loading';
-      if (retry || manual) this.service.promote(entry.owner, entry.visible ? 'visible' : 'interactive');
+      if (retry || manual) this.service.promote(entry.owner, 'interactive');
       if (retry) this.service.worker.render(entry.owner, render);
       try {
-        const value = await this.service.section(plan.text, entry.owner, entry.visible ? 'visible' : retry ? 'interactive' : priority, controller.signal, partial => {
+        const value = await this.service.section(plan.text, entry.owner, manual || retry ? 'interactive' : entry.visible ? 'visible' : priority, controller.signal, partial => {
           if (controller.signal.aborted || !box.isConnected || previews.has(index)) return;
           translations.set(index, partial); streaming.add(index);
           this.service.worker.render(entry.owner, render);
@@ -409,6 +449,7 @@ export class RedditRuntime {
         if (current() && !running.size) {
           entry.controller = null; entry.state = failed.size ? 'error' : 'done'; this.service.release(entry.owner); this.updateForeground();
           this.service.worker.render(entry.owner, render);
+          scheduleVocabulary();
         }
         else if (!running.size && !controller.signal.aborted && entry.controller === controller) {
           // A route/DOM transition can invalidate the result before reconciliation.
@@ -419,7 +460,7 @@ export class RedditRuntime {
     };
     render();
     for (const plan of plans) void run(plan.index);
-    if (!running.size) { entry.controller = null; entry.state = failed.size ? 'error' : 'done'; this.service.release(entry.owner); }
+    if (!running.size) { entry.controller = null; entry.state = failed.size ? 'error' : 'done'; this.service.release(entry.owner); scheduleVocabulary(); }
   }
 
   destroy(): void {
@@ -428,6 +469,6 @@ export class RedditRuntime {
     document.removeEventListener('toggle', this.onCommentExpansion, true);
     document.removeEventListener('visibilitychange', this.onVisibility); window.removeEventListener('popstate', this.onRoute);
     for (const entry of this.entries.values()) { this.cancel(entry); entry.learning?.(); entry.originals.restore(); for (const item of entry.inlineBoxes) item.remove(); entry.box?.remove(); }
-    this.entries.clear(); this.detached.clear(); this.longPosts.destroy(); this.completedParagraphs.clear(); this.roots.clear(); this.service.destroy();
+    this.entries.clear(); this.detached.clear(); this.nativeExpansions.clear(); this.longPosts.destroy(); this.completedParagraphs.clear(); this.roots.clear(); this.service.destroy();
   }
 }

@@ -5,6 +5,7 @@ import { cacheHit, measureRequest } from './translation/metrics';
 import { withTranslationRetry } from './translation/retry';
 import { translationTextFingerprint } from './translation/translation-text';
 import type { TranslationTaskManager, TranslationTaskPriority } from './translation/translation-task-manager';
+import type { TranslationRequestPrefix } from './translation/ai';
 
 export interface VocabularyWord { word: string; ipa: string; meaning: string; example: string; level: 'CET4' | 'CET6' | 'CET6+'; exampleMeaning?: string; memoryExample?: string; memoryMeaning?: string; memoryTerm?: string; translatedTerm?: string }
 export interface SavedWord extends VocabularyWord { sourceUrl: string; addedAt: number; due: number; stage: number }
@@ -71,7 +72,7 @@ export function speakWord(word: string, status: HTMLElement, button?: HTMLElemen
   utterance.onerror = () => { if (activeSpeech === active) { finish(); status.textContent = '朗读失败，请检查系统英语语音。'; } };
   try { speechSynthesis.speak(utterance); } catch { finish(); status.textContent = '朗读失败，请检查系统英语语音。'; }
 }
-export async function collectVocabulary(source: string, settings: Settings, tasks: TranslationTaskManager, signal: AbortSignal, translation = '', onPartial?: (words: VocabularyWord[]) => void, scheduling?: { priority(): TranslationTaskPriority; queued(key: string): void }): Promise<VocabularyWord[]> {
+export async function collectVocabulary(source: string, settings: Settings, tasks: TranslationTaskManager, signal: AbortSignal, translation = '', onPartial?: (words: VocabularyWord[]) => void, scheduling?: { priority(): TranslationTaskPriority; queued(key: string): void }, prefix?: TranslationRequestPrefix): Promise<VocabularyWord[]> {
   validateAiProfile(settings.ai);
   const text = source.slice(0, 18000);
   const key = await translationTextFingerprint([VOCABULARY_PROMPT_VERSION, settings.ai.baseUrl, settings.ai.model, text, translation], crypto.subtle);
@@ -94,8 +95,9 @@ export async function collectVocabulary(source: string, settings: Settings, task
     const reused = cachedResult();
     if (reused !== undefined) return reused;
     const response = await requestVocabularyText(`${normalizeAiBaseUrl(settings.ai.baseUrl)}/responses`, requestSignal, {
-      model: settings.ai.model, store: false, stream: true, reasoning: { effort: settings.ai.reasoningEffort ?? 'low' }, ...(settings.ai.fastMode ? { service_tier: 'priority' } : {}), max_output_tokens: 2400, prompt_cache_key: `forum-translater:${VOCABULARY_PROMPT_VERSION}`,
+      model: settings.ai.model, store: false, stream: true, reasoning: { effort: settings.ai.reasoningEffort ?? 'low' }, ...(settings.ai.fastMode ? { service_tier: 'priority' } : {}), max_output_tokens: 2400, prompt_cache_key: prefix?.cacheKey ?? `forum-translater:${VOCABULARY_PROMPT_VERSION}`,
       input: [
+        ...(prefix?.input ?? []),
         { role: 'system', content: VOCABULARY_PROMPT },
         { role: 'user', content: JSON.stringify({ original: text, translation: translation.slice(0, 18000) }) },
       ],

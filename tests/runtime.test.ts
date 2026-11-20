@@ -598,7 +598,11 @@ it('translates the complete preview sentence before expansion and defers all rem
   expect(button?.getAttribute('aria-expanded')).toBe('false'); expect(body.querySelectorAll('[data-ft-owned="translation"]')).toHaveLength(2);
   const previewBoxes = [...body.querySelectorAll('[data-ft-owned="translation"]')];
   expect(document.querySelector('[data-ft-long-remainder] [data-testid="tweetText"]')).toBeNull();
-  button?.click(); await settle();
+  button?.click();
+  expect(translate.mock.calls.slice(2).map(call => [call[0], call[2]])).toEqual([
+    ['This sentence stays hidden.', 'interactive'], ['More hidden content.', 'interactive'],
+  ]);
+  await settle();
   const tail = document.querySelector('[data-ft-long-remainder] [data-testid="tweetText"]'); if (!tail) throw new Error('Missing expanded source');
   Observer.instances[0]?.emit(tail); await settle();
   expect(translate.mock.calls.map(call => call[0])).toEqual(['First paragraph', 'We are completing the preview sentence.', 'This sentence stays hidden.', 'More hidden content.']);
@@ -606,6 +610,21 @@ it('translates the complete preview sentence before expansion and defers all rem
   button?.click(); await settle(); button?.click(); await settle();
   expect(translate).toHaveBeenCalledTimes(4);
   previewBoxes.forEach(box => expect(body.contains(box)).toBe(true)); tailBoxes.forEach(box => expect(tail.contains(box)).toBe(true));
+});
+
+it('prioritizes native X Show more content as soon as the host expands it', async () => {
+  document.body.innerHTML = '<article data-testid="tweet"><a href="/user/status/123"><time>Now</time></a><div><div data-testid="tweetText">Short preview</div><button data-testid="tweet-text-show-more-link">Show more</button></div></article>';
+  const source = document.querySelector<HTMLElement>('[data-testid="tweetText"]');
+  const button = document.querySelector<HTMLButtonElement>('[data-testid="tweet-text-show-more-link"]');
+  if (!source || !button) throw new Error('Missing native X content');
+  const translate = vi.spyOn(service, 'section').mockResolvedValue('译文');
+  runtime = new RedditRuntime({ ...service.settings, vocabulary: false }, service);
+  Observer.instances[0]?.emit(source); await settle();
+  expect(translate).toHaveBeenCalledTimes(1);
+  button.click(); source.textContent = 'Short preview with expanded content.';
+  await vi.waitFor(() => expect(translate).toHaveBeenCalledTimes(2));
+  expect(translate.mock.calls[1]?.[0]).toBe('Short preview with expanded content.');
+  expect(translate.mock.calls[1]?.[2]).toBe('interactive');
 });
 
 it('translates dynamically identified Article title and blocks inline without changing source media', async () => {

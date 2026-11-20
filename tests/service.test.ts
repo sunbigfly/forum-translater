@@ -16,6 +16,53 @@ beforeEach(() => {
 });
 afterEach(() => { service.destroy(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe('translation gateway and cache', () => {
+  it('submits the first section of a post before later sections even when hashing is delayed', async () => {
+    service.destroy();
+    const settings = { ...DEFAULTS, provider: 'ai' as const, ai: { ...DEFAULTS.ai, baseUrl: 'https://example.com/v1', apiKey: 'test-only', model: 'test' } };
+    service = new TranslationService(settings, new TranslationCache());
+    let release!: (value: ArrayBuffer) => void;
+    const digest = vi.fn().mockImplementationOnce(() => new Promise<ArrayBuffer>(resolve => { release = resolve; }))
+      .mockImplementationOnce(() => Promise.resolve(new Uint8Array(32).fill(1).buffer));
+    vi.stubGlobal('crypto', { subtle: { digest } });
+    const submitted: string[] = [];
+    vi.spyOn(service.worker.batcher, 'request').mockImplementation((_key, section) => { submitted.push(section.text); return Promise.resolve(`译${section.text}`); });
+    const signal = new AbortController().signal;
+    const first = service.section('First section', 'post', 'visible', signal, undefined, { before: '', after: '', index: 0 });
+    const second = service.section('Second section', 'post', 'visible', signal, undefined, { before: '', after: '', index: 1 });
+    expect(digest).toHaveBeenCalledOnce(); expect(submitted).toEqual([]);
+    release(new Uint8Array(32).buffer);
+    await expect(Promise.all([first, second])).resolves.toEqual(['译First section', '译Second section']);
+    expect(submitted).toEqual(['First section', 'Second section']);
+  });
+  it('does not demote an expanded post when a visibility observer reports it visible', async () => {
+    service.destroy();
+    const settings = { ...DEFAULTS, provider: 'ai' as const, ai: { ...DEFAULTS.ai, baseUrl: 'https://example.com/v1', apiKey: 'test-only', model: 'test' } };
+    service = new TranslationService(settings, new TranslationCache());
+    const request = vi.spyOn(service.worker.batcher, 'request').mockResolvedValue('译文');
+    let release!: (value: ArrayBuffer) => void;
+    vi.stubGlobal('crypto', { subtle: { digest: () => new Promise<ArrayBuffer>(resolve => { release = resolve; }) } });
+    service.promote('post', 'interactive');
+    const pending = service.section('Expanded content', 'post', 'interactive', new AbortController().signal);
+    service.deprioritize('post'); service.promote('post', 'visible');
+    release(new Uint8Array(32).buffer);
+    await pending;
+    expect(request.mock.calls[0]?.[2]).toBe('interactive');
+  });
+  it('starts later long-text chunks before the first completes while displaying them in source order', async () => {
+    service.destroy();
+    const settings = { ...DEFAULTS, provider: 'ai' as const, ai: { ...DEFAULTS.ai, baseUrl: 'https://example.com/v1', apiKey: 'test-only', model: 'test' } };
+    service = new TranslationService(settings, new TranslationCache());
+    const finish: ((text: string) => void)[] = [];
+    vi.spyOn(service.worker.batcher, 'request').mockImplementation(() => new Promise(resolve => { finish.push(resolve); }));
+    const partial = vi.fn();
+    const result = service.section(`${'A'.repeat(6000)}${'B'.repeat(10)}`, 'post', 'visible', new AbortController().signal, partial);
+    await vi.waitFor(() => expect(finish).toHaveLength(2));
+    finish[1]?.('后段'); await Promise.resolve();
+    expect(partial).not.toHaveBeenCalledWith('后段');
+    finish[0]?.('前段');
+    await expect(result).resolves.toBe('前段后段');
+    expect(partial).toHaveBeenLastCalledWith('前段后段');
+  });
   it('cancels old route work and accepts new work after reset', async () => {
     const oldTasks = service.tasks;
     let activeSignal: AbortSignal | undefined;
@@ -86,7 +133,7 @@ describe('translation gateway and cache', () => {
     service = new TranslationService(settings, new TranslationCache());
     let options: GmRequestOptions | undefined;
     const request = vi.fn((value: GmRequestOptions) => { options = value; return { abort: vi.fn() }; }); vi.stubGlobal('GM_xmlhttpRequest', request);
-    const complete = (): void => options?.onload?.({ status: 200, responseText: JSON.stringify({ output: [{ type: 'message', content: [{ type: 'output_text', text: '{"section_0":"缓存译文","vocabulary":[]}' }] }] }) });
+    const complete = (): void => options?.onload?.({ status: 200, responseText: JSON.stringify({ output: [{ type: 'message', content: [{ type: 'output_text', text: '{"section_0":"缓存译文"}' }] }] }) });
     const first = service.section('Cached sentence', 'original', 'visible', new AbortController().signal);
     await vi.waitFor(() => expect(request).toHaveBeenCalledOnce()); complete(); await first;
     service.destroy(); store.delete('ft:combined-vocabulary:v1');
@@ -94,6 +141,8 @@ describe('translation gateway and cache', () => {
     const partial = vi.fn(); const next = service.section('Cached sentence', 'returned', 'visible', new AbortController().signal, partial);
     await vi.waitFor(() => expect(partial).toHaveBeenCalledWith('缓存译文'));
     await expect(next).resolves.toBe('缓存译文');
+    service.scheduleVocabulary('Cached sentence', '缓存译文');
+    service.scheduleVocabulary('Cached sentence', '缓存译文');
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
     const payload = JSON.parse(typeof options?.data === 'string' ? options.data : '{}') as { input: { content: string }[] };
     expect(JSON.parse(payload.input[1]?.content ?? '{}')).toEqual({ original: 'Cached sentence', translation: '缓存译文' });
@@ -118,9 +167,10 @@ describe('translation gateway and cache', () => {
     options?.onerror?.({ status: 0, responseText: '' });
     await vi.waitFor(() => expect(service.tasks.snapshot().active).toBe(0));
     await expect(service.section('Hello world', 'retry', 'interactive', new AbortController().signal)).resolves.toBe('你好世界');
+    service.scheduleVocabulary('Hello world', '你好世界');
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
     const payload = JSON.parse(typeof options?.data === 'string' ? options.data : '{}') as { input: { content: string }[] };
-    expect(JSON.parse(payload.input[1]?.content ?? '{}')).toEqual({ original: 'Hello world', translation: '你好世界' });
+    expect(JSON.parse(payload.input.at(-1)?.content ?? '{}')).toEqual({ original: 'Hello world', translation: '你好世界' });
     options?.onload?.({ status: 401, responseText: '{}' });
     expect(await service.section('Hello world', 'another-view', 'visible', new AbortController().signal)).toBe('你好世界');
   });

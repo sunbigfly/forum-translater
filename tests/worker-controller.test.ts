@@ -52,12 +52,12 @@ it('starts six visible requests concurrently while keeping further work queued',
   expect(finish).toHaveLength(7); finish.forEach(resolve => resolve()); await Promise.all(pending); worker.destroy();
 });
 
-it('prioritizes visible batches above interactive work and coalesces paints by owner', async () => {
+it('prioritizes interactive work above visible batches and coalesces paints by owner', async () => {
   const worker = new TranslationWorkerController(DEFAULTS.ai);
   const order: string[] = [];
   try {
     const tasks = ['interactive', 'prefetch', 'visible-batch'].map(priority => worker.tasks.request({ key: priority, serviceKey: 'test', priority: priority as 'interactive' | 'prefetch' | 'visible-batch', signal: new AbortController().signal }, () => { order.push(priority); return Promise.resolve(); }));
-    await Promise.all(tasks); expect(order[0]).toBe('visible-batch');
+    await Promise.all(tasks); expect(order[0]).toBe('interactive');
     vi.useFakeTimers(); const old = vi.fn(); const latest = vi.fn(); const removed = vi.fn();
     worker.render('post', old); worker.render('post', latest); worker.render('removed', removed); worker.release('removed');
     await vi.advanceTimersByTimeAsync(80);

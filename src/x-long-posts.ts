@@ -45,6 +45,7 @@ interface ExpandedPost {
 // expose the remaining source to the translator only after explicit expansion.
 export class XLongPosts {
   private posts = new Map<HTMLElement, ExpandedPost>();
+  constructor(private readonly onExpand?: (remainder: HTMLElement) => void) {}
   prepare(source: HTMLElement): HTMLElement {
     if (!source.matches('[data-testid="tweetText"]') || source.closest('[data-ft-long-post]')) return source;
     const existing = this.posts.get(source);
@@ -79,6 +80,7 @@ export class XLongPosts {
       }
       remainder.hidden = !expanded;
       button.setAttribute('aria-expanded', String(expanded)); button.textContent = expanded ? 'Show less' : 'Show more';
+      if (expanded) this.onExpand?.(remainder);
     };
     const ellipsis = document.createElement('div'); ellipsis.dataset.ftOwned = 'long-post-ellipsis'; ellipsis.textContent = '…'; ellipsis.setAttribute('aria-hidden', 'true');
     ellipsis.hidden = !remaining;

@@ -40,8 +40,8 @@ interface TranslationQueueEntry<T> {
 }
 
 const PRIORITY_ORDER: Readonly<Record<TranslationTaskPriority, number>> = {
+  interactive: -2,
   'visible-batch': -1,
-  interactive: 0,
   visible: 1,
   prefetch: 2,
 };
@@ -279,7 +279,7 @@ export class TranslationTaskManager {
   }
 
   #sortQueue(): void {
-    this.#queue.sort((left, right) => Number(this.foregroundKeys.has(right.key)) - Number(this.foregroundKeys.has(left.key)) || PRIORITY_ORDER[left.priority] - PRIORITY_ORDER[right.priority] || left.sequence - right.sequence);
+    this.#queue.sort((left, right) => Number(right.priority === 'interactive') - Number(left.priority === 'interactive') || Number(this.foregroundKeys.has(right.key)) - Number(this.foregroundKeys.has(left.key)) || PRIORITY_ORDER[left.priority] - PRIORITY_ORDER[right.priority] || left.sequence - right.sequence);
   }
 
   #drain(): void {

@@ -7,7 +7,7 @@ interface Job extends AiSection {
   partial: (text: string) => void; resolve: (text: string) => void; reject: (error: unknown) => void;
   cleanup: () => void; cancelled: boolean; delivered: boolean; batch?: { key: string; controller: AbortController; jobs: Job[]; attempt: number };
 }
-const rank = { 'visible-batch': -1, interactive: 0, visible: 1, prefetch: 2 };
+const rank = { interactive: -2, 'visible-batch': -1, visible: 1, prefetch: 2 };
 export class AiBatcher {
   private pending: Job[] = [];
   private active = new Set<Job>();
@@ -64,19 +64,30 @@ export class AiBatcher {
     // Task dispatch is microtask-based, so enqueue text before releasing background work.
     this.resumePrefetch?.(); this.resumePrefetch = undefined;
     this.pending = this.pending.filter(job => !job.cancelled);
-    this.pending.sort((a, b) => Number(this.foregroundKeys.has(b.key)) - Number(this.foregroundKeys.has(a.key)) || rank[a.priority] - rank[b.priority]);
+    this.pending.sort((a, b) => Number(b.priority === 'interactive') - Number(a.priority === 'interactive') || Number(this.foregroundKeys.has(b.key)) - Number(this.foregroundKeys.has(a.key)) || rank[a.priority] - rank[b.priority]);
+    // Give each visible post its first section independently, then batch the
+    // remaining sections. Enqueue all heads first so background batches do
+    // not occupy a slot before another visible post has been submitted.
+    const heads = new Map<string, Job>();
+    for (const job of this.pending) {
+      if (job.group === undefined || (job.priority !== 'visible-batch' && job.priority !== 'interactive')) continue;
+      const existing = heads.get(job.group);
+      if (!existing || (job.context?.index ?? 0) < (existing.context?.index ?? 0)) heads.set(job.group, job);
+    }
+    const headJobs = new Set(heads.values());
     while (this.pending.length) {
       const jobs: Job[] = [];
-      const first = this.pending[0];
+      const firstHead = this.pending.find(job => headJobs.has(job));
+      const first = firstHead ?? this.pending[0];
       const foregroundBatch = first !== undefined && this.foregroundKeys.has(first.key);
       const groups = new Map<string | undefined, Job[]>();
-      for (const job of this.pending) if (job.priority === first?.priority && (!foregroundBatch || this.foregroundKeys.has(job.key))) {
+      for (const job of this.pending) if (firstHead ? job.key === firstHead.key : job.priority === first?.priority && (!foregroundBatch || this.foregroundKeys.has(job.key))) {
         const group = groups.get(job.group) ?? []; group.push(job); groups.set(job.group, group);
       }
       const candidates = [...groups.values()].flatMap(group => group.sort((a, b) => (a.context?.index ?? 0) - (b.context?.index ?? 0)));
       for (const next of candidates) {
         if (jobs.length >= 16 || jobs.length && aiEntries([...jobs, next]).length > 24000) break;
-        this.pending.splice(this.pending.indexOf(next), 1); jobs.push(next);
+        this.pending.splice(this.pending.indexOf(next), 1); headJobs.delete(next); jobs.push(next);
       }
       const batch = { key: `ai-batch:${++this.sequence}`, controller: new AbortController(), jobs, attempt: 0 };
       for (const job of jobs) job.batch = batch;
@@ -93,7 +104,7 @@ export class AiBatcher {
           }
         };
         const characters = aiEntries(remaining).length;
-        const priority = jobs.some(job => job.priority === 'visible' || job.priority === 'visible-batch') ? 'visible-batch' : jobs[0]?.priority ?? 'prefetch';
+        const priority = jobs[0]?.priority ?? 'prefetch';
         const request = this.tasks.request({ key: batch.key, serviceKey: `ai:${normalizeAiBaseUrl(this.ai.baseUrl)}:${this.ai.model}`, priority, signal: batch.controller.signal, quota: this.ai, estimatedTokens: Math.ceil((characters + this.ai.prompt.length + 400) * 1.5) }, signal => translateAiBatch(remaining, this.ai, signal, deliver));
         this.setForeground(this.foregroundKeys);
         try {
