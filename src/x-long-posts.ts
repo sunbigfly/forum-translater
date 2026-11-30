@@ -1,5 +1,14 @@
 import { contentIdentity, sourceSnapshot } from './reddit';
 
+export const X_NATIVE_MORE = '[data-testid="tweet-text-show-more-link"]';
+
+export function nativeMoreButton(source: HTMLElement): HTMLElement | null {
+  if (!source.matches('[data-testid="tweetText"]')) return null;
+  return source.querySelector<HTMLElement>(X_NATIVE_MORE)
+    ?? source.parentElement?.querySelector<HTMLElement>(`:scope > ${X_NATIVE_MORE}`)
+    ?? null;
+}
+
 type Data = Record<string, unknown>;
 const object = (value: unknown): Data | undefined => value !== null && typeof value === 'object' ? value as Data : undefined;
 function tweetData(root: HTMLElement, id: string): Data | undefined {
@@ -57,7 +66,7 @@ export class XLongPosts {
     const article = source.closest('article[data-testid="tweet"]');
     // A quote has its own identity; never attach the outer post's full text to it.
     if (article?.querySelector('[data-testid="tweetText"]') !== source) return source;
-    const more = source.parentElement?.querySelector<HTMLElement>(':scope > [data-testid="tweet-text-show-more-link"]');
+    const more = nativeMoreButton(source);
     if (!more) return source;
     const text = fullPostText(source)?.replace(/\r\n?/g, '\n').trim();
     if (!text) return source;

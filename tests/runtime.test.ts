@@ -613,7 +613,7 @@ it('translates the complete preview sentence before expansion and defers all rem
 });
 
 it.each(['', 'First paragraph\n\n'])('removes native preview translations when long-post data arrives after the first render (%j)', async prefix => {
-  document.body.innerHTML = '<article data-testid="tweet"><a href="/user/status/123"><time>Now</time></a><div><div data-testid="tweetText" lang="en"></div><button data-testid="tweet-text-show-more-link">Show more</button></div></article>';
+  document.body.innerHTML = '<article data-testid="tweet"><a href="/user/status/123"><time>Now</time></a><div><div data-testid="tweetText" lang="en"></div></div></article>';
   const article = document.querySelector('article');
   const source = article?.querySelector<HTMLElement>('[data-testid="tweetText"]');
   if (!article || !source) throw new Error('Missing native preview');
@@ -625,6 +625,9 @@ it.each(['', 'First paragraph\n\n'])('removes native preview translations when l
   expect(nativeBoxes).toHaveLength(prefix ? 3 : 1);
 
   Object.assign(article, { __reactFiber$test: { memoizedProps: { tweet: { id_str: '123', note_tweet: { text: `${prefix}We are completing the preview. Hidden sentence.` } } } } });
+  const nativeButton = document.createElement('button');
+  nativeButton.dataset.testid = 'tweet-text-show-more-link'; nativeButton.textContent = 'Show more';
+  source.after(nativeButton);
   source.lang = 'en-US';
   await settle();
   const wrapper = article.querySelector<HTMLElement>('[data-ft-long-post]');
@@ -662,6 +665,36 @@ it('prioritizes native X Show more content as soon as the host expands it', asyn
   await vi.waitFor(() => expect(translate).toHaveBeenCalledTimes(2));
   expect(translate.mock.calls[1]?.[0]).toBe('Short preview with expanded content.');
   expect(translate.mock.calls[1]?.[2]).toBe('interactive');
+});
+
+it.each([false, true])('keeps native X preview text intact when Show more updates the original Text node (nested control: %s)', async nested => {
+  document.body.innerHTML = '<article data-testid="tweet"><a href="/user/status/123"><time>Now</time></a><div><div>Translated from Portuguese <button>Show original</button></div><div data-testid="tweetText" lang="en"><span></span></div></div></article>';
+  const source = document.querySelector<HTMLElement>('[data-testid="tweetText"]');
+  const textContainer = source?.querySelector('span');
+  if (!source || !textContainer) throw new Error('Missing native X preview');
+  const preview = 'First paragraph.\n\nSecond paragraph.\n\nThird paragraph starts';
+  const expanded = 'First paragraph.\n\nSecond paragraph.\n\nThird paragraph starts here.\n\nFinal paragraph.';
+  const originalText = document.createTextNode(preview);
+  textContainer.append(originalText);
+  const button = document.createElement('button');
+  button.dataset.testid = 'tweet-text-show-more-link'; button.textContent = 'Show more';
+  if (nested) source.append(button); else source.after(button);
+  button.onclick = () => { originalText.data = expanded; button.remove(); };
+
+  const translate = vi.spyOn(service, 'section').mockResolvedValue('译文');
+  runtime = new RedditRuntime({ ...service.settings, vocabulary: false, translationOnly: nested }, service);
+  Observer.instances[0]?.emit(source); await settle();
+  expect(translate.mock.calls.map(([text]) => text)).toEqual(['First paragraph.', 'Second paragraph.', 'Third paragraph starts']);
+  expect(source.hasAttribute('data-ft-original-hidden')).toBe(false);
+
+  button.click(); await settle();
+  expect(textContainer.textContent).toBe(expanded);
+  expect(textContainer.childNodes).toHaveLength(1);
+  expect(textContainer.firstChild).toBe(originalText);
+  expect(translate.mock.calls.slice(3).map(([text, , priority]) => [text, priority])).toEqual([
+    ['Third paragraph starts here.', 'interactive'], ['Final paragraph.', 'interactive'],
+  ]);
+  expect(source.nextElementSibling?.querySelectorAll('p')).toHaveLength(4);
 });
 
 it('translates dynamically identified Article title and blocks inline without changing source media', async () => {

@@ -1,7 +1,7 @@
 import { redditContext } from './reddit-context';
 import { mountVocabulary } from './vocabulary-ui';
 import { xParagraphs } from './x-paragraphs';
-import { XLongPosts } from './x-long-posts';
+import { nativeMoreButton, XLongPosts, X_NATIVE_MORE } from './x-long-posts';
 import { isXPostBackground, isXPostBackgroundRoute, isXPostPath } from './x-post-modal';
 import { FeedDeduplicator } from './feed-deduplicator';
 import { TabTitle } from './tab-title';
@@ -36,6 +36,7 @@ export class RedditRuntime {
   private sequence = 0;
   private destroyed = false;
   private nativeExpansions = new Map<HTMLElement, number>();
+  private nativeLongSources = new WeakMap<HTMLElement, string>();
   private nativeExpansionQueued = false;
   private route = location.href;
   private translationOnly: boolean;
@@ -120,7 +121,7 @@ export class RedditRuntime {
       if (node.closest(OWNED)) return;
       const owner = node.closest('article[data-testid="tweet"],shreddit-comment,.thing.comment,[data-testid="comment"],details');
       if (!owner) continue;
-      if (event.type === 'click' && node.closest('[data-testid="tweet-text-show-more-link"]') && owner instanceof HTMLElement && owner.matches('article[data-testid="tweet"]')) {
+      if (event.type === 'click' && node.closest(X_NATIVE_MORE) && owner instanceof HTMLElement && owner.matches('article[data-testid="tweet"]')) {
         const expires = Date.now() + 3000;
         this.nativeExpansions.set(owner, expires);
         setTimeout(() => { if (this.nativeExpansions.get(owner) === expires) this.nativeExpansions.delete(owner); }, 3000);
@@ -269,6 +270,8 @@ export class RedditRuntime {
     if (!isReadable(entry.element) || (!entry.near && !entry.visible && !manual)) return;
     const controller = new AbortController(); entry.controller = controller; entry.state = 'loading';
     const origins = new Map<Node, HTMLElement>();
+    const more = nativeMoreButton(entry.element);
+    if (more) this.nativeLongSources.set(entry.element, entry.identity);
     const x = xParagraphs(entry.element);
     const snapshot = x?.snapshot ?? sourceSnapshot(entry.element, origins);
     const plans = translationSectionPlans(snapshot);
@@ -343,7 +346,10 @@ export class RedditRuntime {
       for (const index of plan.path) node = node?.childNodes[index];
       return { node, anchor: node ? origins.get(node) : undefined, range: x?.ranges[plan.index] };
     });
-    const inline = plans.length > 1 && placements.every(item => (item.anchor || item.range) && item.node instanceof Element);
+    // X can expand the first Text node in place. Splitting it for inline translations
+    // would leave the remaining preview text behind when X writes the full body.
+    const inline = this.nativeLongSources.get(entry.element) !== entry.identity
+      && plans.length > 1 && placements.every(item => (item.anchor || item.range) && item.node instanceof Element);
     if (inline) {
       box.hidden = true;
       for (const placement of placements) {
@@ -405,7 +411,7 @@ export class RedditRuntime {
       if (renderedState === stamp) return;
       renderedState = stamp;
       box.toggleAttribute('data-ft-streaming', streaming.size > 0);
-      if (this.translationOnly && pending.size === 0 && failed.size === 0) entry.originals.hide(entry.element);
+      if (this.translationOnly && pending.size === 0 && failed.size === 0 && !entry.element.contains(more)) entry.originals.hide(entry.element);
       sectionRenderer ??= new TranslationSectionsRenderer(snapshot, box);
       sectionRenderer.render(translations, { pending, failed, streaming });
       for (const status of box.querySelectorAll(':scope > [data-ft-owned="translation-status"]')) status.remove();

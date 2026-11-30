@@ -3,7 +3,7 @@
   <strong>读懂 Reddit 与 X，顺手积累进阶词汇</strong>
   <br><br>
   <a href="https://greasyfork.org/zh-CN/scripts/594954"><img alt="安装脚本" src="https://img.shields.io/badge/Userscript-安装脚本-536af5"></a>
-  <img alt="版本" src="https://img.shields.io/badge/version-0.2.13-536af5">
+  <img alt="版本" src="https://img.shields.io/badge/version-0.2.14-536af5">
   <a href="LICENSE"><img alt="许可证" src="https://img.shields.io/badge/license-MIT-f5de53"></a>
 </div>
 
@@ -28,6 +28,7 @@
 
 - 翻译 Reddit 标题、正文、评论及 X 推文，保留原文、链接、代码和段落结构。
 - X 长帖默认只翻译预览内容，并补全预览末尾被截断的句子；其余内容点击 Show more 后才翻译，展开与收起保留已有译文。
+- 使用 X 原生 Show more 时，译文按段显示在正文下方，避免展开后残留旧预览。
 - 提供多种译文样式，支持只看译文，以及标题、正文、评论独立开关。
 - 可见帖子的首段优先提交，后续内容并发或合批；展开长帖的正文以交互优先级处理。
 - 已完成结果保存在本地缓存。刷新、离开页面、站内路由切换或停用功能时取消旧任务。

@@ -3,7 +3,7 @@
 // @name:en      Forum Translator
 // @description:en Translate Reddit and X paragraph by paragraph, learn advanced vocabulary, and resize media proportionally.
 // @namespace    sunbigfly/forum-translater
-// @version      0.2.13
+// @version      0.2.14
 // @description  逐段翻译 Reddit 与 X，提取六级及以上词汇，支持流式译文、单词收藏和 X 图片视频等比缩放。
 // @homepageURL  https://github.com/sunbigfly/forum-translater
 // @supportURL   https://github.com/sunbigfly/forum-translater/issues
@@ -2886,6 +2886,11 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   }
 
   // src/x-long-posts.ts
+  var X_NATIVE_MORE = '[data-testid="tweet-text-show-more-link"]';
+  function nativeMoreButton(source) {
+    if (!source.matches('[data-testid="tweetText"]')) return null;
+    return source.querySelector(X_NATIVE_MORE) ?? source.parentElement?.querySelector(`:scope > ${X_NATIVE_MORE}`) ?? null;
+  }
   var object = (value) => value !== null && typeof value === "object" ? value : void 0;
   function tweetData(root, id) {
     const article = root.closest('article[data-testid="tweet"]');
@@ -2936,7 +2941,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       }
       const article = source.closest('article[data-testid="tweet"]');
       if (article?.querySelector('[data-testid="tweetText"]') !== source) return source;
-      const more = source.parentElement?.querySelector(':scope > [data-testid="tweet-text-show-more-link"]');
+      const more = nativeMoreButton(source);
       if (!more) return source;
       const text2 = fullPostText(source)?.replace(/\r\n?/g, "\n").trim();
       if (!text2) return source;
@@ -4322,6 +4327,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     sequence = 0;
     destroyed = false;
     nativeExpansions = /* @__PURE__ */ new Map();
+    nativeLongSources = /* @__PURE__ */ new WeakMap();
     nativeExpansionQueued = false;
     route = location.href;
     translationOnly;
@@ -4375,7 +4381,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         if (node2.closest(OWNED)) return;
         const owner = node2.closest('article[data-testid="tweet"],shreddit-comment,.thing.comment,[data-testid="comment"],details');
         if (!owner) continue;
-        if (event.type === "click" && node2.closest('[data-testid="tweet-text-show-more-link"]') && owner instanceof HTMLElement && owner.matches('article[data-testid="tweet"]')) {
+        if (event.type === "click" && node2.closest(X_NATIVE_MORE) && owner instanceof HTMLElement && owner.matches('article[data-testid="tweet"]')) {
           const expires = Date.now() + 3e3;
           this.nativeExpansions.set(owner, expires);
           setTimeout(() => {
@@ -4570,6 +4576,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       entry.controller = controller;
       entry.state = "loading";
       const origins = /* @__PURE__ */ new Map();
+      const more = nativeMoreButton(entry.element);
+      if (more) this.nativeLongSources.set(entry.element, entry.identity);
       const x = xParagraphs(entry.element);
       const snapshot = x?.snapshot ?? sourceSnapshot(entry.element, origins);
       const plans = translationSectionPlans(snapshot);
@@ -4651,7 +4659,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         for (const index of plan.path) node2 = node2?.childNodes[index];
         return { node: node2, anchor: node2 ? origins.get(node2) : void 0, range: x?.ranges[plan.index] };
       });
-      const inline = plans.length > 1 && placements.every((item) => (item.anchor || item.range) && item.node instanceof Element);
+      const inline = this.nativeLongSources.get(entry.element) !== entry.identity && plans.length > 1 && placements.every((item) => (item.anchor || item.range) && item.node instanceof Element);
       if (inline) {
         box.hidden = true;
         for (const placement of placements) {
@@ -4733,7 +4741,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         if (renderedState === stamp) return;
         renderedState = stamp;
         box.toggleAttribute("data-ft-streaming", streaming.size > 0);
-        if (this.translationOnly && pending.size === 0 && failed.size === 0) entry.originals.hide(entry.element);
+        if (this.translationOnly && pending.size === 0 && failed.size === 0 && !entry.element.contains(more)) entry.originals.hide(entry.element);
         sectionRenderer ??= new TranslationSectionsRenderer(snapshot, box);
         sectionRenderer.render(translations, { pending, failed, streaming });
         for (const status of box.querySelectorAll(':scope > [data-ft-owned="translation-status"]')) status.remove();
