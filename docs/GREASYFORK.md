@@ -2,6 +2,8 @@
 
 在 Reddit 与 X/Twitter 的原文下逐段追加中文译文，阅读时积累六级及以上词汇。
 
+**0.2.13 更新**：修复 X 长帖点击 Show more 后预览原文与译文可能重复显示的问题。
+
 ## 主要功能
 
 - Google / Microsoft / AI Responses 翻译服务可选，原文、链接、代码和段落保留。

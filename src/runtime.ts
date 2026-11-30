@@ -213,6 +213,8 @@ export class RedditRuntime {
           continue;
         }
         const element = this.longPosts.prepare(candidate.element);
+        // Full post data can arrive after the native preview was translated.
+        if (element !== candidate.element && known) this.remove(known);
         const snapshot = sourceSnapshot(element);
         const signature = snapshot.innerHTML;
         const identity = contentIdentity(element);

@@ -3,7 +3,7 @@
 // @name:en      Forum Translator
 // @description:en Translate Reddit and X paragraph by paragraph, learn advanced vocabulary, and resize media proportionally.
 // @namespace    sunbigfly/forum-translater
-// @version      0.2.12
+// @version      0.2.13
 // @description  逐段翻译 Reddit 与 X，提取六级及以上词汇，支持流式译文、单词收藏和 X 图片视频等比缩放。
 // @homepageURL  https://github.com/sunbigfly/forum-translater
 // @supportURL   https://github.com/sunbigfly/forum-translater/issues
@@ -4484,6 +4484,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
             continue;
           }
           const element = this.longPosts.prepare(candidate.element);
+          if (element !== candidate.element && known) this.remove(known);
           const snapshot = sourceSnapshot(element);
           const signature = snapshot.innerHTML;
           const identity = contentIdentity(element);
@@ -6558,7 +6559,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
 article[data-testid="tweet"] [data-ft-owned="translation"]{width:fit-content;max-width:100%;min-width:0;align-self:flex-start}
 article[data-testid="tweet"] [data-ft-owned="translation"]:not(.ft-translation-only){margin-block-start:12px}
 /* The host's line clamp otherwise clips translations inserted between paragraphs. */
-article[data-testid="tweet"] [data-testid="tweetText"]:has([data-ft-owned="translation"]){display:block!important;-webkit-line-clamp:unset!important;line-clamp:unset!important;max-height:none!important;overflow:visible!important}
+article[data-testid="tweet"] [data-testid="tweetText"]:not([data-ft-long-source]):has([data-ft-owned="translation"]){display:block!important;-webkit-line-clamp:unset!important;line-clamp:unset!important;max-height:none!important;overflow:visible!important}
 article[data-testid="tweet"] [data-ft-owned="translation"]{height:auto;max-height:none;overflow:visible;text-overflow:clip}
 /* Neutralize the post-wide hover fill while preserving child button feedback. */
 article[data-testid="tweet"]{background-color:transparent!important}

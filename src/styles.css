@@ -38,7 +38,7 @@
 article[data-testid="tweet"] [data-ft-owned="translation"]{width:fit-content;max-width:100%;min-width:0;align-self:flex-start}
 article[data-testid="tweet"] [data-ft-owned="translation"]:not(.ft-translation-only){margin-block-start:12px}
 /* The host's line clamp otherwise clips translations inserted between paragraphs. */
-article[data-testid="tweet"] [data-testid="tweetText"]:has([data-ft-owned="translation"]){display:block!important;-webkit-line-clamp:unset!important;line-clamp:unset!important;max-height:none!important;overflow:visible!important}
+article[data-testid="tweet"] [data-testid="tweetText"]:not([data-ft-long-source]):has([data-ft-owned="translation"]){display:block!important;-webkit-line-clamp:unset!important;line-clamp:unset!important;max-height:none!important;overflow:visible!important}
 article[data-testid="tweet"] [data-ft-owned="translation"]{height:auto;max-height:none;overflow:visible;text-overflow:clip}
 /* Neutralize the post-wide hover fill while preserving child button feedback. */
 article[data-testid="tweet"]{background-color:transparent!important}

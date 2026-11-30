@@ -612,6 +612,43 @@ it('translates the complete preview sentence before expansion and defers all rem
   previewBoxes.forEach(box => expect(body.contains(box)).toBe(true)); tailBoxes.forEach(box => expect(tail.contains(box)).toBe(true));
 });
 
+it.each(['', 'First paragraph\n\n'])('removes native preview translations when long-post data arrives after the first render (%j)', async prefix => {
+  document.body.innerHTML = '<article data-testid="tweet"><a href="/user/status/123"><time>Now</time></a><div><div data-testid="tweetText" lang="en"></div><button data-testid="tweet-text-show-more-link">Show more</button></div></article>';
+  const article = document.querySelector('article');
+  const source = article?.querySelector<HTMLElement>('[data-testid="tweetText"]');
+  if (!article || !source) throw new Error('Missing native preview');
+  source.textContent = `${prefix}We are`;
+  const translate = vi.spyOn(service, 'section').mockResolvedValue('译文');
+  runtime = new RedditRuntime({ ...service.settings, vocabulary: false }, service);
+  Observer.instances[0]?.emit(source); await settle();
+  const nativeBoxes = [...article.querySelectorAll('[data-ft-owned="translation"]')];
+  expect(nativeBoxes).toHaveLength(prefix ? 3 : 1);
+
+  Object.assign(article, { __reactFiber$test: { memoizedProps: { tweet: { id_str: '123', note_tweet: { text: `${prefix}We are completing the preview. Hidden sentence.` } } } } });
+  source.lang = 'en-US';
+  await settle();
+  const wrapper = article.querySelector<HTMLElement>('[data-ft-long-post]');
+  const body = wrapper?.querySelector('[data-testid="tweetText"]');
+  const button = wrapper?.querySelector<HTMLButtonElement>('[data-ft-owned="long-post-toggle"]');
+  if (!wrapper || !body || !button) throw new Error('Missing custom long-post preview');
+  Observer.instances[0]?.emit(body); await settle();
+  expect(source.hasAttribute('data-ft-long-source')).toBe(true);
+  expect(source.textContent).toBe(`${prefix}We are`);
+  expect(Observer.instances[0]?.targets.has(source)).toBe(false);
+  expect(nativeBoxes.every(box => !box.isConnected)).toBe(true);
+  expect(translate.mock.calls.some(([text]) => text === 'Hidden sentence.')).toBe(false);
+
+  button.click(); await settle();
+  expect(translate.mock.calls.at(-1)?.slice(0, 3)).toEqual(['Hidden sentence.', expect.any(String), 'interactive']);
+  const tailBox = wrapper.querySelector('[data-ft-long-remainder] [data-ft-owned="translation"]');
+  expect(tailBox?.textContent).toBe('译文');
+  expect([...article.querySelectorAll('[data-ft-owned="translation"]')].every(box => wrapper.contains(box))).toBe(true);
+  const callCount = translate.mock.calls.length;
+  button.click(); button.click(); await settle();
+  expect(wrapper.querySelector('[data-ft-long-remainder] [data-ft-owned="translation"]')).toBe(tailBox);
+  expect(translate).toHaveBeenCalledTimes(callCount);
+});
+
 it('prioritizes native X Show more content as soon as the host expands it', async () => {
   document.body.innerHTML = '<article data-testid="tweet"><a href="/user/status/123"><time>Now</time></a><div><div data-testid="tweetText">Short preview</div><button data-testid="tweet-text-show-more-link">Show more</button></div></article>';
   const source = document.querySelector<HTMLElement>('[data-testid="tweetText"]');
