@@ -125,7 +125,7 @@ it('keeps loading vocabulary hidden and shows words as they arrive', async () =>
   const entry = { ...word, word: 'substantial', level: 'CET6', memoryExample: 'A substantial meal.', memoryMeaning: '一顿丰盛的饭。', memoryTerm: '丰盛' };
   let publish: ((text: string) => void) | undefined;
   let finish: ((text: string) => void) | undefined;
-  vi.mocked(requestVocabularyText).mockImplementation((_url, _signal, _body, _key, onPartial) => {
+  vi.mocked(requestVocabularyText).mockImplementation((_request, _signal, onPartial) => {
     publish = onPartial; return new Promise(resolve => { finish = resolve; });
   });
   const service = new TranslationService({ ...DEFAULTS, ai: { ...DEFAULTS.ai, baseUrl: 'https://example.com/v1', apiKey: 'test-only', model: 'test' } }, new TranslationCache());

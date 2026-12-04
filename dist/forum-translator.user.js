@@ -3,7 +3,7 @@
 // @name:en      Forum Translator
 // @description:en Translate Reddit and X paragraph by paragraph, learn advanced vocabulary, and resize media proportionally.
 // @namespace    sunbigfly/forum-translater
-// @version      0.2.19
+// @version      0.2.20
 // @description  逐段翻译 Reddit 与 X，提取六级及以上词汇，支持流式译文、单词收藏和 X 图片视频等比缩放。
 // @homepageURL  https://github.com/sunbigfly/forum-translater
 // @supportURL   https://github.com/sunbigfly/forum-translater/issues
@@ -197,10 +197,12 @@
 
   // src/settings.ts
   var TRANSLATION_THEMES = { quote: "淡灰引用", plain: "自然正文", weakening: "弱化译文", "dividing-line": "分隔线", underline: "下划线", highlight: "柔和高亮", paper: "纸张卡片" };
-  var DEFAULTS = { fonts: DEFAULT_FONTS, xHideAds: true, xCollapseSidebar: true, xHideFloatingIcons: true, xHideRightSidebar: true, translationTheme: "quote", translationOnly: false, enabled: true, title: true, body: true, comment: true, vocabulary: true, before: 600, after: 1200, provider: "google", ai: { baseUrl: "", apiKey: "", model: "", prompt: "", requestsPerMinute: 0, tokensPerMinute: 0, reasoningEffort: "low", fastMode: false } };
+  var DEFAULT_REASONING_EFFORT = "none";
+  var DEFAULTS = { fonts: DEFAULT_FONTS, xHideAds: true, xCollapseSidebar: true, xHideFloatingIcons: true, xHideRightSidebar: true, translationTheme: "quote", translationOnly: false, enabled: true, title: true, body: true, comment: true, vocabulary: true, before: 600, after: 1200, provider: "google", ai: { baseUrl: "", apiKey: "", model: "", prompt: "", requestsPerMinute: 0, tokensPerMinute: 0, protocol: "auto", reasoningEffort: DEFAULT_REASONING_EFFORT, fastMode: false } };
   function normalizeSettings(raw) {
     const value = { ...DEFAULTS, fonts: normalizeFonts(raw.fonts), ai: { ...DEFAULTS.ai } };
-    value.ai.reasoningEffort = raw.ai?.reasoningEffort === "none" ? "none" : "low";
+    value.ai.protocol = raw.ai?.protocol === "responses" || raw.ai?.protocol === "messages" ? raw.ai.protocol : "auto";
+    value.ai.reasoningEffort = raw.ai?.reasoningEffort === "low" ? "low" : DEFAULT_REASONING_EFFORT;
     value.ai.fastMode = raw.ai?.fastMode === true;
     for (const key of ["baseUrl", "apiKey", "model", "prompt"]) if (typeof raw.ai?.[key] === "string") value.ai[key] = raw.ai[key].trim();
     for (const key of ["requestsPerMinute", "tokensPerMinute"]) {
@@ -530,6 +532,43 @@
     return svg;
   }
 
+  // src/translation/ai-request.ts
+  function aiProtocol(ai, baseUrl) {
+    if (ai.protocol === "responses" || ai.protocol === "messages") return ai.protocol;
+    if (!ai.fastMode && ai.reasoningEffort !== "low" && baseUrl === "https://api.commandcode.ai/provider/v1" && ai.model.trim() === "deepseek/deepseek-v4.1-flash") return "messages";
+    return "responses";
+  }
+  function createAiRequest(ai, input, cacheKey, maxOutputTokens) {
+    const baseUrl = normalizeAiBaseUrl(ai.baseUrl);
+    const protocol = aiProtocol(ai, baseUrl);
+    const effort = ai.reasoningEffort ?? DEFAULT_REASONING_EFFORT;
+    const headers = {
+      Authorization: `Bearer ${ai.apiKey.trim()}`,
+      "Content-Type": "application/json",
+      Accept: "text/event-stream, application/json"
+    };
+    const common = { model: ai.model.trim(), stream: true };
+    if (protocol === "messages") {
+      headers["anthropic-version"] = "2023-06-01";
+      return { url: `${baseUrl}/messages`, headers, data: JSON.stringify({
+        ...common,
+        system: input.filter((item) => item.role === "system").map((item) => item.content).join("\n\n"),
+        messages: input.filter((item) => item.role === "user"),
+        max_tokens: maxOutputTokens ?? 8192,
+        thinking: effort === "none" ? { type: "disabled" } : { type: "enabled", budget_tokens: 1024 }
+      }) };
+    }
+    return { url: `${baseUrl}/responses`, headers, data: JSON.stringify({
+      ...common,
+      reasoning: { effort },
+      ...ai.fastMode ? { service_tier: "priority" } : {},
+      store: false,
+      ...maxOutputTokens ? { max_output_tokens: maxOutputTokens } : {},
+      prompt_cache_key: cacheKey,
+      input
+    }) };
+  }
+
   // src/translation/metrics.ts
   var samples = [];
   var hits = {};
@@ -587,6 +626,8 @@
         const usage = value;
         if (number(usage.input_tokens)) sample.inputTokens = usage.input_tokens;
         if (number(usage.output_tokens)) sample.outputTokens = usage.output_tokens;
+        if (number(usage.cache_read_input_tokens)) sample.cachedTokens = usage.cache_read_input_tokens;
+        if (number(usage.cache_creation_input_tokens)) sample.cacheWriteTokens = usage.cache_creation_input_tokens;
         const details = usage.input_tokens_details;
         if (details && typeof details === "object") {
           const record3 = details;
@@ -1026,8 +1067,9 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
     return new Error(error?.type === "usage_limit_reached" || error?.code === "usage_limit_reached" ? "当前模型额度已用尽（usage_limit_reached），请切换可用模型或等待额度恢复" : fallback);
   }
   function decodeResponseOutput(payload) {
-    if (payload.status === "failed" || payload.status === "incomplete" || payload.error) throw responseFailure(payload.error, "AI 响应未完成");
-    const content = (payload.output ?? []).flatMap((item) => item.type === "message" ? (item.content ?? []).flatMap((part) => part.type === "output_text" && typeof part.text === "string" ? [part.text] : []) : []).join("");
+    if (payload.status === "failed" || payload.status === "incomplete" || payload.stop_reason === "max_tokens" || payload.stop_reason === "refusal" || payload.error) throw responseFailure(payload.error, "AI 响应未完成");
+    const parts = payload.type === "message" ? payload.content ?? [] : (payload.output ?? []).flatMap((item) => item.type === "message" ? item.content ?? [] : []);
+    const content = parts.flatMap((part) => (part.type === "output_text" || part.type === "text") && typeof part.text === "string" ? [part.text] : []).join("");
     if (!content.trim()) {
       throw new Error("AI 未返回文本结果");
     }
@@ -1085,17 +1127,24 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
           continue;
         }
         const payload = JSON.parse(data2);
-        if (payload.response?.usage) this.onUsage?.(payload.response.usage);
+        const usage = payload.response?.usage ?? payload.message?.usage ?? payload.usage;
+        if (usage) this.onUsage?.(usage);
         if (payload.type === "response.output_text.delta" && typeof payload.delta === "string") {
           this.#publish(this.#content + payload.delta);
+        } else if (payload.type === "content_block_delta" && typeof payload.delta === "object" && payload.delta?.type === "text_delta" && typeof payload.delta.text === "string") {
+          this.#publish(this.#content + payload.delta.text);
+        } else if (payload.type === "content_block_start" && payload.content_block?.type === "text" && typeof payload.content_block.text === "string") {
+          this.#publish(this.#content + payload.content_block.text);
         } else if (payload.type === "response.output_text.done" && typeof payload.text === "string") {
           this.#publish(payload.text);
         } else if (payload.type === "response.completed" && payload.response && !this.#content) {
           this.#publish(decodeResponseOutput(payload.response));
         } else if (payload.type === "response.failed" || payload.type === "response.incomplete" || payload.type === "error") {
           this.#failure = responseFailure(payload.response?.error ?? payload.error ?? payload, "AI 响应失败");
+        } else if (payload.type === "message_delta" && typeof payload.delta === "object" && (payload.delta?.stop_reason === "max_tokens" || payload.delta?.stop_reason === "refusal")) {
+          this.#failure = new Error("AI 响应未完成");
         }
-        if (payload.type === "response.completed" || payload.type === "response.failed") this.#done = true;
+        if (payload.type === "response.completed" || payload.type === "response.failed" || payload.type === "message_stop") this.#done = true;
       }
     }
   };
@@ -1194,7 +1243,9 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
       let settled = false;
       let trailingTimer;
       let handle;
-      const metric = measureRequest("translation", { sections: sections.length, model: ai.model, effort: ai.reasoningEffort ?? "low", fast: ai.fastMode === true });
+      const effort = ai.reasoningEffort ?? DEFAULT_REASONING_EFFORT;
+      const protocol = aiProtocol(ai, normalizeAiBaseUrl(ai.baseUrl));
+      const metric = measureRequest("translation", { sections: sections.length, model: ai.model, effort, protocol, fast: protocol === "responses" && ai.fastMode === true });
       markContent = () => metric.content();
       const stream = new ResponseStreamDecoder(() => metric.milestone("first-output-delta"), (usage) => metric.usage(usage));
       const vocabularyStream = new JsonArrayStream();
@@ -1256,7 +1307,7 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
       const taskInstruction = `${combined ? COMBINED_TRANSLATION_PROMPT : TRANSLATION_PROMPT}${ai.prompt ? `
 用户补充偏好（仍须遵守以上内容边界和输出格式）：${ai.prompt}` : ""}`;
       const input = [...sharedInput, { role: "system", content: taskInstruction }];
-      if (new Set(sections.map((section) => section.group)).size === 1) {
+      if (protocol === "responses" && new Set(sections.map((section) => section.group)).size === 1) {
         for (const section of sections) section.onRequestPrefix?.({ cacheKey, input: sharedInput });
       }
       const options = {
@@ -1265,12 +1316,10 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
           metric.milestone("headers");
           void consumeStream(response);
         },
+        ...createAiRequest(ai, input, cacheKey),
         method: "POST",
-        url: `${normalizeAiBaseUrl(ai.baseUrl)}/responses`,
         anonymous: true,
         timeout: 6e4,
-        headers: { Authorization: `Bearer ${ai.apiKey.trim()}`, "Content-Type": "application/json", Accept: "text/event-stream, application/json" },
-        data: JSON.stringify({ model: ai.model.trim(), reasoning: { effort: ai.reasoningEffort ?? "low" }, ...ai.fastMode ? { service_tier: "priority" } : {}, stream: true, store: false, prompt_cache_key: cacheKey, input }),
         onprogress: (response) => {
           if (response.responseText) metric.milestone("first-byte");
           if (settled || response.status !== 200 || !/^\s*(?:event:|data:|:)/.test(response.responseText)) return;
@@ -1413,7 +1462,7 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
     }
     return result;
   }
-  function requestVocabularyText(url, signal, body, key, onPartial) {
+  function requestVocabularyText(request, signal, onPartial) {
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
       let settled = false;
@@ -1517,13 +1566,11 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
       };
       try {
         handle = GM_xmlhttpRequest({
+          ...request,
           method: "POST",
-          url,
           anonymous: true,
           timeout: 6e4,
           responseType: "stream",
-          headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", Accept: "text/event-stream, application/json" },
-          data: JSON.stringify(body),
           onloadstart: (response) => {
             void consume(response);
           },
@@ -1668,20 +1715,12 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       return tasks.request({ key: `vocabulary:${key}`, serviceKey: `ai:${normalizeAiBaseUrl(settings.ai.baseUrl)}:${settings.ai.model}`, priority: scheduling?.priority() ?? "prefetch", signal, quota: settings.ai, estimatedTokens: baseTokens + (reusePrefix ? prefixTokens : 0) }, async (requestSignal) => {
         const reused2 = cachedResult();
         if (reused2 !== void 0) return reused2;
-        const response = await requestVocabularyText(`${normalizeAiBaseUrl(settings.ai.baseUrl)}/responses`, requestSignal, {
-          model: settings.ai.model,
-          store: false,
-          stream: true,
-          reasoning: { effort: settings.ai.reasoningEffort ?? "low" },
-          ...settings.ai.fastMode ? { service_tier: "priority" } : {},
-          max_output_tokens: 2400,
-          prompt_cache_key: reusePrefix ? prefix.cacheKey : `forum-translater:${VOCABULARY_PROMPT_VERSION}`,
-          input: [
-            ...reusePrefix ? prefix.input : [],
-            { role: "system", content: VOCABULARY_PROMPT },
-            { role: "user", content: JSON.stringify({ original: text2, translation: translation.slice(0, 18e3) }) }
-          ]
-        }, settings.ai.apiKey, (partial) => {
+        const request = createAiRequest(settings.ai, [
+          ...reusePrefix ? prefix.input : [],
+          { role: "system", content: VOCABULARY_PROMPT },
+          { role: "user", content: JSON.stringify({ original: text2, translation: translation.slice(0, 18e3) }) }
+        ], reusePrefix ? prefix.cacheKey : `forum-translater:${VOCABULARY_PROMPT_VERSION}`, 2400);
+        const response = await requestVocabularyText(request, requestSignal, (partial) => {
           if (!signal.aborted) onPartial?.(normalize(completedVocabularyEntries(partial)));
         });
         const decoded = JSON.parse(response.replace(/^```(?:json)?\s*|\s*```$/g, ""));
@@ -3923,6 +3962,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     schedule(delay) {
       this.timer ??= setTimeout(() => this.paintNext(), delay);
     }
+    get isScrolling() {
+      return this.touching || this.pointers.size > 0 || Date.now() < this.resumeAt;
+    }
     render(owner, paint, delay = 80) {
       this.paints.set(owner, paint);
       this.schedule(delay);
@@ -4577,6 +4619,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     mutations;
     roots = /* @__PURE__ */ new Set();
     pendingStarts = /* @__PURE__ */ new Map();
+    reconcileTimer;
+    startTimer;
     viewportOrder = /* @__PURE__ */ new Map();
     sequence = 0;
     viewportScrollY = window.scrollY;
@@ -4724,7 +4768,14 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       }
     }
     schedule() {
-      this.service.worker.render("reconcile", () => this.reconcile(), 16);
+      if (this.settings.provider !== "ai") {
+        this.service.worker.render("reconcile", () => this.reconcile(), 16);
+        return;
+      }
+      this.reconcileTimer ??= setTimeout(() => {
+        this.reconcileTimer = void 0;
+        this.reconcile();
+      }, 16);
     }
     updateForeground() {
       const ai = this.settings.provider === "ai";
@@ -4938,7 +4989,10 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     cancel(entry) {
       this.service.worker.release(`start:${entry.owner}`);
       this.pendingStarts.delete(entry);
-      if (!this.pendingStarts.size) this.service.worker.release("start-entries");
+      if (!this.pendingStarts.size) {
+        clearTimeout(this.startTimer);
+        this.startTimer = void 0;
+      }
       entry.controller?.abort();
       entry.controller = null;
       delete entry.interactive;
@@ -4976,7 +5030,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.scheduleStarts();
     }
     scheduleStarts(delay = 0) {
-      this.service.worker.render("start-entries", () => {
+      this.startTimer ??= setTimeout(() => {
+        this.startTimer = void 0;
         const starts = [...this.pendingStarts].sort(([a2, manualA], [b, manualB]) => Number(manualB) - Number(manualA) || Number(b.visible) - Number(a2.visible) || (this.viewportOrder.get(a2.owner) ?? Number.MAX_SAFE_INTEGER) - (this.viewportOrder.get(b.owner) ?? Number.MAX_SAFE_INTEGER));
         const deadline = performance.now() + 8;
         for (const [entry, manual] of starts.slice(0, 8)) {
@@ -5047,9 +5102,11 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const failed = /* @__PURE__ */ new Set();
       const failureReasons = /* @__PURE__ */ new Map();
       const streaming = /* @__PURE__ */ new Set();
+      const deferInitialPaint = !manual && !translations.size && !!pending.size && this.service.worker.isScrolling;
       const visualState = { pending, failed, streaming };
       const rendered = /* @__PURE__ */ new Map();
       let renderedState;
+      let hasRenderedTranslation = false;
       let sectionRenderer;
       const scheduleVocabulary = () => {
         if (entry.kind === "title" || failed.size || !current()) return;
@@ -5059,6 +5116,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const box = document.createElement("div");
       box.dataset.ftOwned = "translation";
       box.className = `ft-translation${this.translationOnly ? " ft-translation-only" : ""}${entry.kind === "title" ? " ft-translation-title" : ""}`;
+      box.hidden = deferInitialPaint;
       if (entry.kind === "title") {
         const title = entry.element.querySelector("h1,h2,h3") ?? entry.element;
         const size = Number.parseFloat(getComputedStyle(title).fontSize);
@@ -5089,13 +5147,13 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           part.className = `ft-translation${this.translationOnly ? " ft-translation-only" : ""}`;
           part.lang = "zh-CN";
           part.setAttribute("aria-label", "本段中文翻译");
+          part.hidden = deferInitialPaint;
           matchTextStyle(part, placement.anchor ?? entry.element);
           part.dataset.translationTheme = this.settings.translationTheme;
           part.dataset.ftFont = placement.anchor?.matches("h1,h2,h3,h4,h5,h6") || box.dataset.ftFont === "title" ? "title" : "body";
           placeInlineBox(entry.element, part, placement);
           entry.inlineBoxes.push(part);
         }
-        for (const separator of x?.separators ?? []) entry.originals.hideRange(separator);
       }
       const restoreView = (element) => {
         if (element.tagName !== entry.element.tagName || box.classList.contains("ft-translation-only") !== this.translationOnly) return false;
@@ -5146,6 +5204,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const running = /* @__PURE__ */ new Set();
       const render = () => {
         if (!current()) return;
+        hasRenderedTranslation ||= translations.size > 0;
+        if (box.hidden !== inline) box.hidden = inline;
         if (entry.kind !== "title" && this.settings.vocabulary && !entry.learning) {
           const owner = entry.element.closest('article[data-testid="tweet"],shreddit-post,.thing.link,[data-testid="post-container"],[data-testid="search-post-with-content-preview"]');
           const permalink = owner?.querySelector("time")?.closest("a")?.getAttribute("href") ?? owner?.getAttribute("permalink") ?? owner?.querySelector('a[href*="/comments/"]')?.getAttribute("href") ?? location.href;
@@ -5153,6 +5213,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         }
         if (isXSite() && !pending.size && !failed.size) entry.restoreView = restoreView;
         if (inline) {
+          if (!rendered.size) for (const separator of x?.separators ?? []) entry.originals.hideRange(separator);
           for (const plan of plans) {
             const target = entry.inlineBoxes[plan.index];
             const source = placements[plan.index]?.node;
@@ -5223,6 +5284,12 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         }
       };
       const priority = manual ? "interactive" : entry.visible ? "visible" : "prefetch";
+      const paintTranslation = () => {
+        if (!hasRenderedTranslation && (entry.visible || entry.interactive) && !this.service.worker.isScrolling) {
+          this.service.worker.release(entry.owner);
+          render();
+        } else this.service.worker.render(entry.owner, render);
+      };
       const run = async (index, retry = false) => {
         const plan = plans[index];
         if (!plan || running.has(index) || entry.completed.has(index) || !current()) return;
@@ -5248,7 +5315,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
             if (controller.signal.aborted || !box.isConnected || previews.has(index)) return;
             translations.set(index, partial);
             streaming.add(index);
-            this.service.worker.render(entry.owner, render);
+            paintTranslation();
           }, { before: "", after: "", post: postContext, index, ...thread ? { thread } : {} });
           if (!current()) return;
           previews.delete(index);
@@ -5267,7 +5334,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
               this.completedParagraphs.delete(oldest);
             }
           }
-          this.service.worker.render(entry.owner, render);
+          paintTranslation();
         } catch (error) {
           if (!current()) return;
           let message = error instanceof Error ? `${error.name}: ${error.message}` : "未知错误";
@@ -5294,7 +5361,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           }
         }
       };
-      render();
+      if (deferInitialPaint) this.service.worker.render(entry.owner, render);
+      else render();
       for (const plan of plans) void run(plan.index);
       if (!running.size) {
         entry.controller = null;
@@ -5311,6 +5379,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.mutations.disconnect();
       this.nearObserver.disconnect();
       this.visibleObserver.disconnect();
+      clearTimeout(this.reconcileTimer);
+      clearTimeout(this.startTimer);
       document.removeEventListener("click", this.onCommentExpansion, true);
       document.removeEventListener("toggle", this.onCommentExpansion, true);
       document.removeEventListener("visibilitychange", this.onVisibility);
@@ -5838,7 +5908,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       label.textContent = "翻译服务";
       const provider = document.createElement("select");
       provider.name = "provider";
-      for (const [value, name] of [["google", "Google"], ["microsoft", "Microsoft"], ["ai", "AI（Responses）"]]) {
+      for (const [value, name] of [["google", "Google"], ["microsoft", "Microsoft"], ["ai", "AI"]]) {
         const option = document.createElement("option");
         option.value = value ?? "";
         option.textContent = name ?? "";
@@ -5851,7 +5921,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const aiFields = document.createElement("fieldset");
       api.append(aiFields);
       for (const [name, title2, type] of [
-        ["baseUrl", "AI Base URL（含 /v1，不含 /responses）", "url"],
+        ["baseUrl", "AI Base URL（填到 /v1）", "url"],
         ["apiKey", "API Key（保存在当前脚本中）", "password"],
         ["model", "模型名称", "text"],
         ["prompt", "额外翻译要求", "text"],
@@ -5897,6 +5967,14 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         model.value = selected;
       };
       resetModels("请先获取模型列表");
+      const protocolLabel = document.createElement("label");
+      protocolLabel.textContent = "接口协议";
+      const protocol = document.createElement("select");
+      protocol.name = "protocol";
+      protocol.append(new Option("自动 · 优先使用已验证的快速协议", "auto"), new Option("OpenAI Responses", "responses"), new Option("Anthropic Messages", "messages"));
+      protocol.value = current.ai.protocol ?? "auto";
+      protocolLabel.append(protocol);
+      aiFields.append(protocolLabel);
       const effortLabel = document.createElement("label");
       effortLabel.textContent = "思考深度";
       const effort = document.createElement("select");
@@ -5907,7 +5985,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         option.textContent = label2 ?? "";
         effort.append(option);
       }
-      effort.value = current.ai.reasoningEffort ?? "low";
+      effort.value = current.ai.reasoningEffort ?? DEFAULT_REASONING_EFFORT;
       effortLabel.append(effort);
       aiFields.append(effortLabel);
       const fastLabel = document.createElement("label");
@@ -5915,8 +5993,13 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       fast.type = "checkbox";
       fast.name = "fastMode";
       fast.checked = current.ai.fastMode === true;
-      fastLabel.append(fast, "Fast 模式（服务商支持时加速，可能增加费用或额度消耗）");
+      fastLabel.append(fast, "Responses Fast 模式（服务商支持时加速，可能增加费用或额度消耗）");
       aiFields.append(fastLabel);
+      const updateFast = () => {
+        fast.disabled = protocol.value === "messages";
+      };
+      protocol.onchange = updateFast;
+      updateFast();
       const modelStatus = document.createElement("p");
       modelStatus.setAttribute("aria-live", "polite");
       modelStatus.id = "ft-model-status";
@@ -5991,7 +6074,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       provider.onchange = updateProvider;
       updateProvider();
       const notice = document.createElement("p");
-      notice.textContent = "译文显示在原文下方。只翻译网站已加载且靠近视口的内容；匹配文本会发送至所选服务。Google / Microsoft 无需密钥；AI 使用支持 Responses 的服务，按服务商规则计费。";
+      notice.textContent = "译文显示在原文下方。只翻译网站已加载且靠近视口的内容；匹配文本会发送至所选服务。Google / Microsoft 无需密钥；AI 使用支持 Responses 或 Messages 的服务，按服务商规则计费。";
       cache.append(notice);
       const footer = document.createElement("footer");
       panel.append(footer);
@@ -6037,7 +6120,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         for (const name of ["before", "after"]) next[name] = Number(fields.get(name)?.value);
         next.provider = provider.value === "ai" ? "ai" : provider.value === "microsoft" ? "microsoft" : "google";
         next.ai = { ...current.ai };
-        next.ai.reasoningEffort = effort.value === "none" ? "none" : "low";
+        next.ai.protocol = protocol.value === "messages" || protocol.value === "responses" ? protocol.value : "auto";
+        next.ai.reasoningEffort = effort.value === "low" ? "low" : DEFAULT_REASONING_EFFORT;
         next.ai.fastMode = fast.checked;
         for (const name of ["baseUrl", "apiKey", "model", "prompt"]) next.ai[name] = fields.get(name)?.value.trim() ?? "";
         for (const name of ["requestsPerMinute", "tokensPerMinute"]) next.ai[name] = Number(fields.get(name)?.value);

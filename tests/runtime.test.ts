@@ -252,6 +252,45 @@ describe('viewport translation lifecycle', () => {
     expect(translate).toHaveBeenCalledOnce();
     expect(translate.mock.calls[0]?.[2]).toBe('visible');
   });
+  it('starts newly inserted visible AI text during a swipe and paints the result after scrolling settles', async () => {
+    service.destroy();
+    service = new TranslationService({ ...DEFAULTS, provider: 'ai', vocabulary: false }, new TranslationCache());
+    const translate = vi.spyOn(service, 'section').mockResolvedValue('滚动时收到的译文');
+    runtime = new RedditRuntime(service.settings, service);
+    window.dispatchEvent(new TouchEvent('touchstart'));
+    const post = document.createElement('shreddit-post');
+    post.innerHTML = '<div slot="text-body">A new post loaded during the swipe.</div>';
+    const body = post.querySelector('[slot="text-body"]');
+    if (!body) throw new Error('Missing post body');
+    vi.spyOn(body, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 20, top: 20, bottom: 60, left: 0, right: 300, width: 300, height: 40, toJSON: () => ({}) });
+    document.body.append(post);
+    await settle();
+    expect(translate.mock.calls.map(([text, , priority]) => [text, priority])).toEqual([['A new post loaded during the swipe.', 'visible']]);
+    expect(post.querySelector('[data-ft-owned="translation"]')?.hasAttribute('hidden')).toBe(true);
+    expect(post.textContent).not.toContain('滚动时收到的译文');
+
+    window.dispatchEvent(new TouchEvent('touchend', { touches: [] }));
+    await vi.advanceTimersByTimeAsync(210);
+    expect(post.querySelector('[data-ft-owned="translation"]')?.hasAttribute('hidden')).toBe(false);
+    expect(post.textContent).toContain('滚动时收到的译文');
+  });
+  it('paints the first visible text immediately and coalesces later stream updates', async () => {
+    let partial: ((text: string) => void) | undefined;
+    vi.spyOn(service, 'section').mockImplementation((_text, _owner, _priority, _signal, publish) => {
+      partial = publish;
+      return new Promise<string>(() => {});
+    });
+    runtime = new RedditRuntime(service.settings, service);
+    Observer.instances[1]?.emit(title());
+    await vi.advanceTimersByTimeAsync(1);
+    const box = document.querySelector('[data-ft-owned="translation"]');
+    partial?.('第一段');
+    expect(box?.textContent).toBe('第一段');
+    partial?.('第一段译文');
+    expect(box?.textContent).toBe('第一段');
+    await vi.advanceTimersByTimeAsync(80);
+    expect(box?.textContent).toBe('第一段译文');
+  });
   it('does no translation before intersection and preserves a title slot outside its native link', async () => {
     const translate = vi.spyOn(service, 'section').mockResolvedValue('你好，世界');
     const element = title(); const before = element.outerHTML;

@@ -1,5 +1,5 @@
 import { createLocalFontQuery, mountFontSettings } from './font-settings';
-import { isXSite, TRANSLATION_THEMES, type TranslationTheme } from './settings';
+import { DEFAULT_REASONING_EFFORT, isXSite, TRANSLATION_THEMES, type TranslationTheme } from './settings';
 import { stopWordSpeech } from './vocabulary';
 import { renderWordbook } from './vocabulary-ui';
 import { readTranslationMetrics } from './translation/metrics';
@@ -121,13 +121,13 @@ export function mountControls(read: () => Settings, save: (settings: Settings) =
     target = api;
     const label = document.createElement('label'); label.textContent = '翻译服务';
     const provider = document.createElement('select'); provider.name = 'provider';
-    for (const [value, name] of [['google', 'Google'], ['microsoft', 'Microsoft'], ['ai', 'AI（Responses）']]) {
+    for (const [value, name] of [['google', 'Google'], ['microsoft', 'Microsoft'], ['ai', 'AI']]) {
       const option = document.createElement('option'); option.value = value ?? ''; option.textContent = name ?? ''; provider.append(option);
     }
     provider.value = current.provider; label.append(provider); api.append(label); fields.set('provider', provider);
     const aiFields = document.createElement('fieldset'); api.append(aiFields);
     for (const [name, title, type] of [
-      ['baseUrl', 'AI Base URL（含 /v1，不含 /responses）', 'url'],
+      ['baseUrl', 'AI Base URL（填到 /v1）', 'url'],
       ['apiKey', 'API Key（保存在当前脚本中）', 'password'],
       ['model', '模型名称', 'text'], ['prompt', '额外翻译要求', 'text'],
       ['requestsPerMinute', '每分钟请求上限（0 不限制）', 'number'], ['tokensPerMinute', '每分钟估算 Token 上限（0 不限制）', 'number'],
@@ -148,15 +148,21 @@ export function mountControls(read: () => Settings, save: (settings: Settings) =
       model.value = selected;
     };
     resetModels('请先获取模型列表');
+    const protocolLabel = document.createElement('label'); protocolLabel.textContent = '接口协议';
+    const protocol = document.createElement('select'); protocol.name = 'protocol';
+    protocol.append(new Option('自动 · 优先使用已验证的快速协议', 'auto'), new Option('OpenAI Responses', 'responses'), new Option('Anthropic Messages', 'messages'));
+    protocol.value = current.ai.protocol ?? 'auto'; protocolLabel.append(protocol); aiFields.append(protocolLabel);
     const effortLabel = document.createElement('label'); effortLabel.textContent = '思考深度';
     const effort = document.createElement('select'); effort.name = 'reasoningEffort';
     for (const [value, label] of [['none', 'none · 更快（需模型支持）'], ['low', 'low · 轻量思考']]) {
       const option = document.createElement('option'); option.value = value ?? ''; option.textContent = label ?? ''; effort.append(option);
     }
-    effort.value = current.ai.reasoningEffort ?? 'low'; effortLabel.append(effort); aiFields.append(effortLabel);
+    effort.value = current.ai.reasoningEffort ?? DEFAULT_REASONING_EFFORT; effortLabel.append(effort); aiFields.append(effortLabel);
     const fastLabel = document.createElement('label');
     const fast = document.createElement('input'); fast.type = 'checkbox'; fast.name = 'fastMode'; fast.checked = current.ai.fastMode === true;
-    fastLabel.append(fast, 'Fast 模式（服务商支持时加速，可能增加费用或额度消耗）'); aiFields.append(fastLabel);
+    fastLabel.append(fast, 'Responses Fast 模式（服务商支持时加速，可能增加费用或额度消耗）'); aiFields.append(fastLabel);
+    const updateFast = (): void => { fast.disabled = protocol.value === 'messages'; };
+    protocol.onchange = updateFast; updateFast();
     const modelStatus = document.createElement('p'); modelStatus.setAttribute('aria-live', 'polite'); modelStatus.id = 'ft-model-status'; model.setAttribute('aria-describedby', modelStatus.id);
     const refresh = document.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新模型列表';
     model.parentElement?.after(modelStatus, refresh);
@@ -195,7 +201,7 @@ export function mountControls(read: () => Settings, save: (settings: Settings) =
     refresh.onclick = () => { clearTimeout(modelTimer); void fetchModels(); };
     const updateProvider = (): void => { aiFields.hidden = provider.value !== 'ai'; aiFields.disabled = aiFields.hidden; clearTimeout(modelTimer); void fetchModels(); };
     provider.onchange = updateProvider; updateProvider();
-    const notice = document.createElement('p'); notice.textContent = '译文显示在原文下方。只翻译网站已加载且靠近视口的内容；匹配文本会发送至所选服务。Google / Microsoft 无需密钥；AI 使用支持 Responses 的服务，按服务商规则计费。'; cache.append(notice);
+    const notice = document.createElement('p'); notice.textContent = '译文显示在原文下方。只翻译网站已加载且靠近视口的内容；匹配文本会发送至所选服务。Google / Microsoft 无需密钥；AI 使用支持 Responses 或 Messages 的服务，按服务商规则计费。'; cache.append(notice);
     const footer = document.createElement('footer'); panel.append(footer);
     const status = document.createElement('p'); status.setAttribute('role', 'status'); footer.append(status);
     const actions = document.createElement('div'); actions.className = 'actions'; footer.append(actions);
@@ -212,7 +218,8 @@ export function mountControls(read: () => Settings, save: (settings: Settings) =
       for (const name of ['before', 'after'] as const) next[name] = Number(fields.get(name)?.value);
       next.provider = provider.value === 'ai' ? 'ai' : provider.value === 'microsoft' ? 'microsoft' : 'google';
       next.ai = { ...current.ai };
-      next.ai.reasoningEffort = effort.value === 'none' ? 'none' : 'low'; next.ai.fastMode = fast.checked;
+      next.ai.protocol = protocol.value === 'messages' || protocol.value === 'responses' ? protocol.value : 'auto';
+      next.ai.reasoningEffort = effort.value === 'low' ? 'low' : DEFAULT_REASONING_EFFORT; next.ai.fastMode = fast.checked;
       for (const name of ['baseUrl', 'apiKey', 'model', 'prompt'] as const) next.ai[name] = fields.get(name)?.value.trim() ?? '';
       for (const name of ['requestsPerMinute', 'tokensPerMinute'] as const) next.ai[name] = Number(fields.get(name)?.value);
       if (next.provider === 'ai') {

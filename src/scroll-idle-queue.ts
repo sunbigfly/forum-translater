@@ -37,6 +37,7 @@ export class ScrollIdleQueue {
     if (this.paints.size) this.schedule(160);
   };
   private schedule(delay: number): void { this.timer ??= setTimeout(() => this.paintNext(), delay); }
+  get isScrolling(): boolean { return this.touching || this.pointers.size > 0 || Date.now() < this.resumeAt; }
   render(owner: string | object, paint: () => void, delay = 80): void {
     this.paints.set(owner, paint); this.schedule(delay);
   }

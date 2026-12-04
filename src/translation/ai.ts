@@ -4,9 +4,10 @@ import { TRANSLATION_PROMPT_VERSION } from './translation-prompt';
 import { TRANSLATION_PROMPT, COMBINED_TRANSLATION_PROMPT } from './translation-prompt';
 import { JsonArrayStream } from './json-array';
 import { TranslationRateLimitError } from './retry';
+import { aiProtocol, createAiRequest, type AiInput } from './ai-request';
 // Responses decoding adapted from Hacker News Reader Lite (MIT, sunbigfly 2026).
 import { translationProtectedTokensMatch } from "./translation-text";
-import { normalizeAiBaseUrl, validateAiProfile, type AiProfile } from "../settings";
+import { DEFAULT_REASONING_EFFORT, normalizeAiBaseUrl, validateAiProfile, type AiProfile } from "../settings";
 interface StreamedJsonValue { value: string; complete: boolean }
 export interface TranslationContext { before: string; after: string; post?: string; index?: number; thread?: RedditThreadContext }
 function streamedJsonString(source: string, start: number, allowPartial = false): { readonly value: string; readonly next: number; readonly complete: boolean } | null {
@@ -89,13 +90,17 @@ function vocabularyStart(raw: string): number | undefined {
 
 
 interface ResponseOutput {
+  readonly type?: unknown;
   readonly status?: unknown;
+  readonly stop_reason?: unknown;
+  readonly content?: readonly ResponseContent[];
   readonly output?: readonly {
     readonly type?: unknown;
-    readonly content?: readonly { readonly type?: unknown; readonly text?: unknown }[];
+    readonly content?: readonly ResponseContent[];
   }[];
   readonly error?: { readonly message?: unknown; readonly type?: unknown; readonly code?: unknown } | null;
 }
+interface ResponseContent { readonly type?: unknown; readonly text?: unknown }
 
 function responseFailure(error: ResponseOutput['error'], fallback: string): Error {
   return new Error(error?.type === 'usage_limit_reached' || error?.code === 'usage_limit_reached'
@@ -103,10 +108,10 @@ function responseFailure(error: ResponseOutput['error'], fallback: string): Erro
 }
 
 function decodeResponseOutput(payload: ResponseOutput): string {
-  if (payload.status === "failed" || payload.status === "incomplete" || payload.error) throw responseFailure(payload.error, "AI 响应未完成");
-  const content = (payload.output ?? []).flatMap((item) => item.type === "message"
-    ? (item.content ?? []).flatMap((part) => part.type === "output_text" && typeof part.text === "string" ? [part.text] : [])
-    : []).join("");
+  if (payload.status === 'failed' || payload.status === 'incomplete' || payload.stop_reason === 'max_tokens' || payload.stop_reason === 'refusal' || payload.error) throw responseFailure(payload.error, 'AI 响应未完成');
+  const parts = payload.type === 'message' ? payload.content ?? []
+    : (payload.output ?? []).flatMap(item => item.type === 'message' ? item.content ?? [] : []);
+  const content = parts.flatMap(part => (part.type === 'output_text' || part.type === 'text') && typeof part.text === 'string' ? [part.text] : []).join('');
   if (!content.trim()) {
     throw new Error("AI 未返回文本结果");
   }
@@ -165,23 +170,33 @@ export class ResponseStreamDecoder {
       }
       const payload = JSON.parse(data) as {
         readonly type?: unknown;
-        readonly delta?: unknown;
+        readonly delta?: string | { readonly type?: unknown; readonly text?: unknown; readonly stop_reason?: unknown };
         readonly text?: unknown;
         readonly code?: unknown;
         readonly error?: ResponseOutput['error'];
         readonly response?: ResponseOutput & { usage?: unknown };
+        readonly message?: { usage?: unknown };
+        readonly usage?: unknown;
+        readonly content_block?: ResponseContent;
       };
-      if (payload.response?.usage) this.onUsage?.(payload.response.usage);
+      const usage = payload.response?.usage ?? payload.message?.usage ?? payload.usage;
+      if (usage) this.onUsage?.(usage);
       if (payload.type === "response.output_text.delta" && typeof payload.delta === "string") {
         this.#publish(this.#content + payload.delta);
+      } else if (payload.type === 'content_block_delta' && typeof payload.delta === 'object' && payload.delta?.type === 'text_delta' && typeof payload.delta.text === 'string') {
+        this.#publish(this.#content + payload.delta.text);
+      } else if (payload.type === 'content_block_start' && payload.content_block?.type === 'text' && typeof payload.content_block.text === 'string') {
+        this.#publish(this.#content + payload.content_block.text);
       } else if (payload.type === "response.output_text.done" && typeof payload.text === "string") {
         this.#publish(payload.text);
       } else if (payload.type === "response.completed" && payload.response && !this.#content) {
         this.#publish(decodeResponseOutput(payload.response));
       } else if (payload.type === "response.failed" || payload.type === "response.incomplete" || payload.type === "error") {
         this.#failure = responseFailure(payload.response?.error ?? payload.error ?? payload, "AI 响应失败");
+      } else if (payload.type === 'message_delta' && typeof payload.delta === 'object' && (payload.delta?.stop_reason === 'max_tokens' || payload.delta?.stop_reason === 'refusal')) {
+        this.#failure = new Error('AI 响应未完成');
       }
-      if (payload.type === "response.completed" || payload.type === "response.failed") this.#done = true;
+      if (payload.type === "response.completed" || payload.type === "response.failed" || payload.type === 'message_stop') this.#done = true;
     }
   }
 }
@@ -224,7 +239,7 @@ export const aiEntries = (sections: readonly AiSection[]): string => {
 };
 export interface TranslationRequestPrefix {
   readonly cacheKey: string;
-  readonly input: readonly { readonly role: 'system' | 'user'; readonly content: string }[];
+  readonly input: AiInput;
 }
 export interface AiSection { text: string; context?: TranslationContext; group?: string; onVocabulary?: (words: unknown[], complete: boolean) => void; onRequestPrefix?: (prefix: TranslationRequestPrefix) => void }
 
@@ -284,7 +299,9 @@ export function translateAiBatch(sections: readonly AiSection[], ai: AiProfile, 
     let settled = false;
     let trailingTimer: ReturnType<typeof setTimeout> | undefined;
     let handle: { abort(): void } | undefined;
-    const metric = measureRequest('translation', { sections: sections.length, model: ai.model, effort: ai.reasoningEffort ?? 'low', fast: ai.fastMode === true });
+    const effort = ai.reasoningEffort ?? DEFAULT_REASONING_EFFORT;
+    const protocol = aiProtocol(ai, normalizeAiBaseUrl(ai.baseUrl));
+    const metric = measureRequest('translation', { sections: sections.length, model: ai.model, effort, protocol, fast: protocol === 'responses' && ai.fastMode === true });
     markContent = () => metric.content();
     const stream = new ResponseStreamDecoder(() => metric.milestone('first-output-delta'), usage => metric.usage(usage));
     const vocabularyStream = new JsonArrayStream();
@@ -325,14 +342,12 @@ export function translateAiBatch(sections: readonly AiSection[], ai: AiProfile, 
     ];
     const taskInstruction = `${combined ? COMBINED_TRANSLATION_PROMPT : TRANSLATION_PROMPT}${ai.prompt ? `\n用户补充偏好（仍须遵守以上内容边界和输出格式）：${ai.prompt}` : ''}`;
     const input = [...sharedInput, { role: 'system' as const, content: taskInstruction }];
-    if (new Set(sections.map(section => section.group)).size === 1) {
+    if (protocol === 'responses' && new Set(sections.map(section => section.group)).size === 1) {
       for (const section of sections) section.onRequestPrefix?.({ cacheKey, input: sharedInput });
     }
     const options: GmRequestOptions = {
       responseType: 'stream', onloadstart: response => { metric.milestone('headers'); void consumeStream(response); },
-      method: 'POST', url: `${normalizeAiBaseUrl(ai.baseUrl)}/responses`, anonymous: true, timeout: 60000,
-      headers: { Authorization: `Bearer ${ai.apiKey.trim()}`, 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' },
-      data: JSON.stringify({ model: ai.model.trim(), reasoning: { effort: ai.reasoningEffort ?? 'low' }, ...(ai.fastMode ? { service_tier: 'priority' } : {}), stream: true, store: false, prompt_cache_key: cacheKey, input }),
+      ...createAiRequest(ai, input, cacheKey), method: 'POST', anonymous: true, timeout: 60000,
       onprogress: response => {
         if (response.responseText) metric.milestone('first-byte');
         if (settled || response.status !== 200 || !/^\s*(?:event:|data:|:)/.test(response.responseText)) return;

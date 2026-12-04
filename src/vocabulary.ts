@@ -1,4 +1,5 @@
 import { normalizeAiBaseUrl, validateAiProfile, type Settings } from './settings';
+import { createAiRequest } from './translation/ai-request';
 import { completedVocabularyEntries, requestVocabularyText } from './vocabulary-stream';
 import { VOCABULARY_PROMPT, VOCABULARY_PROMPT_VERSION } from './vocabulary-prompt';
 import { cacheHit, measureRequest } from './translation/metrics';
@@ -101,14 +102,12 @@ export async function collectVocabulary(source: string, settings: Settings, task
     return tasks.request({ key: `vocabulary:${key}`, serviceKey: `ai:${normalizeAiBaseUrl(settings.ai.baseUrl)}:${settings.ai.model}`, priority: scheduling?.priority() ?? 'prefetch', signal, quota: settings.ai, estimatedTokens: baseTokens + (reusePrefix ? prefixTokens : 0) }, async requestSignal => {
     const reused = cachedResult();
     if (reused !== undefined) return reused;
-    const response = await requestVocabularyText(`${normalizeAiBaseUrl(settings.ai.baseUrl)}/responses`, requestSignal, {
-      model: settings.ai.model, store: false, stream: true, reasoning: { effort: settings.ai.reasoningEffort ?? 'low' }, ...(settings.ai.fastMode ? { service_tier: 'priority' } : {}), max_output_tokens: 2400, prompt_cache_key: reusePrefix ? prefix.cacheKey : `forum-translater:${VOCABULARY_PROMPT_VERSION}`,
-      input: [
-        ...(reusePrefix ? prefix.input : []),
-        { role: 'system', content: VOCABULARY_PROMPT },
-        { role: 'user', content: JSON.stringify({ original: text, translation: translation.slice(0, 18000) }) },
-      ],
-    }, settings.ai.apiKey, partial => { if (!signal.aborted) onPartial?.(normalize(completedVocabularyEntries(partial))); });
+    const request = createAiRequest(settings.ai, [
+      ...(reusePrefix ? prefix.input : []),
+      { role: 'system', content: VOCABULARY_PROMPT },
+      { role: 'user', content: JSON.stringify({ original: text, translation: translation.slice(0, 18000) }) },
+    ], reusePrefix ? prefix.cacheKey : `forum-translater:${VOCABULARY_PROMPT_VERSION}`, 2400);
+    const response = await requestVocabularyText(request, requestSignal, partial => { if (!signal.aborted) onPartial?.(normalize(completedVocabularyEntries(partial))); });
     const decoded: unknown = JSON.parse(response.replace(/^```(?:json)?\s*|\s*```$/g, ''));
     if (!Array.isArray(decoded)) throw new Error('词汇响应格式错误');
     const normalized = normalize(decoded);

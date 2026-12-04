@@ -70,6 +70,8 @@ export class RedditRuntime {
   private mutations: MutationObserver;
   private roots = new Set<ParentNode>();
   private pendingStarts = new Map<Entry, boolean>();
+  private reconcileTimer: ReturnType<typeof setTimeout> | undefined;
+  private startTimer: ReturnType<typeof setTimeout> | undefined;
   private viewportOrder = new Map<string, number>();
   private sequence = 0;
   private viewportScrollY = window.scrollY;
@@ -242,7 +244,16 @@ export class RedditRuntime {
       }
     }
   }
-  private schedule(): void { this.service.worker.render('reconcile', () => this.reconcile(), 16); }
+  private schedule(): void {
+    if (this.settings.provider !== 'ai') {
+      this.service.worker.render('reconcile', () => this.reconcile(), 16);
+      return;
+    }
+    this.reconcileTimer ??= setTimeout(() => {
+      this.reconcileTimer = undefined;
+      this.reconcile();
+    }, 16);
+  }
   private updateForeground(): void {
     // IntersectionObserver already supplies visibility. Reading rects while sorting
     // every visible post can force layout during a swipe, especially inside dialogs.
@@ -420,7 +431,7 @@ export class RedditRuntime {
   private cancel(entry: Entry): void {
     this.service.worker.release(`start:${entry.owner}`);
     this.pendingStarts.delete(entry);
-    if (!this.pendingStarts.size) this.service.worker.release('start-entries');
+    if (!this.pendingStarts.size) { clearTimeout(this.startTimer); this.startTimer = undefined; }
     entry.controller?.abort(); entry.controller = null; delete entry.interactive;
     if (entry.state === 'loading') {
       entry.state = 'idle';
@@ -451,7 +462,9 @@ export class RedditRuntime {
     this.scheduleStarts();
   }
   private scheduleStarts(delay = 0): void {
-    this.service.worker.render('start-entries', () => {
+    // Let requests advance during scrolling. The paint queue still coalesces visual updates.
+    this.startTimer ??= setTimeout(() => {
+      this.startTimer = undefined;
       const starts = [...this.pendingStarts].sort(([a, manualA], [b, manualB]) => Number(manualB) - Number(manualA)
         || Number(b.visible) - Number(a.visible)
         || (this.viewportOrder.get(a.owner) ?? Number.MAX_SAFE_INTEGER) - (this.viewportOrder.get(b.owner) ?? Number.MAX_SAFE_INTEGER));
@@ -519,9 +532,11 @@ export class RedditRuntime {
     const failed = new Set<number>();
     const failureReasons = new Map<number, string>();
     const streaming = new Set<number>();
+    const deferInitialPaint = !manual && !translations.size && !!pending.size && this.service.worker.isScrolling;
     const visualState = { pending, failed, streaming };
     const rendered = new Map<number, string>();
     let renderedState: string | undefined;
+    let hasRenderedTranslation = false;
     let sectionRenderer: TranslationSectionsRenderer | undefined;
     const scheduleVocabulary = (): void => {
       if (entry.kind === 'title' || failed.size || !current()) return;
@@ -529,6 +544,7 @@ export class RedditRuntime {
       this.service.scheduleVocabulary(postContext, translated);
     };
     const box = document.createElement('div'); box.dataset.ftOwned = 'translation'; box.className = `ft-translation${this.translationOnly ? ' ft-translation-only' : ''}${entry.kind === 'title' ? ' ft-translation-title' : ''}`;
+    box.hidden = deferInitialPaint;
     if (entry.kind === 'title') {
       const title = entry.element.querySelector('h1,h2,h3') ?? entry.element;
       const size = Number.parseFloat(getComputedStyle(title).fontSize);
@@ -555,13 +571,13 @@ export class RedditRuntime {
       box.hidden = true;
       for (const placement of placements) {
         const part = document.createElement('div'); part.dataset.ftOwned = 'translation'; part.className = `ft-translation${this.translationOnly ? ' ft-translation-only' : ''}`; part.lang = 'zh-CN'; part.setAttribute('aria-label', '本段中文翻译');
+        part.hidden = deferInitialPaint;
         matchTextStyle(part, placement.anchor ?? entry.element);
         part.dataset.translationTheme = this.settings.translationTheme;
         part.dataset.ftFont = placement.anchor?.matches('h1,h2,h3,h4,h5,h6') || box.dataset.ftFont === 'title' ? 'title' : 'body';
         placeInlineBox(entry.element, part, placement);
         entry.inlineBoxes.push(part);
       }
-      for (const separator of x?.separators ?? []) entry.originals.hideRange(separator);
     }
     const restoreView = (element: HTMLElement): boolean => {
       if (element.tagName !== entry.element.tagName || box.classList.contains('ft-translation-only') !== this.translationOnly) return false;
@@ -610,6 +626,8 @@ export class RedditRuntime {
     const running = new Set<number>();
     const render = (): void => {
       if (!current()) return;
+      hasRenderedTranslation ||= translations.size > 0;
+      if (box.hidden !== inline) box.hidden = inline;
       if (entry.kind !== 'title' && this.settings.vocabulary && !entry.learning) {
         const owner = entry.element.closest('article[data-testid="tweet"],shreddit-post,.thing.link,[data-testid="post-container"],[data-testid="search-post-with-content-preview"]');
         const permalink = owner?.querySelector('time')?.closest('a')?.getAttribute('href') ?? owner?.getAttribute('permalink') ?? owner?.querySelector('a[href*="/comments/"]')?.getAttribute('href') ?? location.href;
@@ -617,6 +635,7 @@ export class RedditRuntime {
       }
       if (isXSite() && !pending.size && !failed.size) entry.restoreView = restoreView;
       if (inline) {
+        if (!rendered.size) for (const separator of x?.separators ?? []) entry.originals.hideRange(separator);
         for (const plan of plans) {
           const target = entry.inlineBoxes[plan.index]; const source = placements[plan.index]?.node;
           if (!target || !(source instanceof Element)) continue;
@@ -656,6 +675,12 @@ export class RedditRuntime {
       if (failed.size) { const retry = document.createElement('button'); retry.dataset.ftOwned = 'translation-status'; retry.type = 'button'; retry.textContent = '翻译失败 · 点击重试'; retry.onclick = () => { for (const index of [...failed]) void run(index, true); }; box.append(retry); }
     };
     const priority = manual ? 'interactive' : entry.visible ? 'visible' : 'prefetch';
+    const paintTranslation = (): void => {
+      if (!hasRenderedTranslation && (entry.visible || entry.interactive) && !this.service.worker.isScrolling) {
+        this.service.worker.release(entry.owner);
+        render();
+      } else this.service.worker.render(entry.owner, render);
+    };
     const run = async (index: number, retry = false): Promise<void> => {
       const plan = plans[index];
       if (!plan || running.has(index) || entry.completed.has(index) || !current()) return;
@@ -671,7 +696,7 @@ export class RedditRuntime {
         const value = await this.service.section(plan.text, entry.owner, manual || retry ? 'interactive' : entry.visible ? 'visible' : priority, controller.signal, partial => {
           if (controller.signal.aborted || !box.isConnected || previews.has(index)) return;
           translations.set(index, partial); streaming.add(index);
-          this.service.worker.render(entry.owner, render);
+          paintTranslation();
         }, { before: '', after: '', post: postContext, index, ...(thread ? { thread } : {}) });
         if (!current()) return;
         previews.delete(index); streaming.delete(index); entry.completed.set(index, value); translations.set(index, value); pending.delete(index);
@@ -681,7 +706,7 @@ export class RedditRuntime {
           this.completedParagraphs.delete(key); this.completedParagraphs.set(key, value);
           while (this.completedParagraphs.size > 500) { const oldest = this.completedParagraphs.keys().next().value; if (oldest === undefined) break; this.completedParagraphs.delete(oldest); }
         }
-        this.service.worker.render(entry.owner, render);
+        paintTranslation();
       } catch (error) {
         if (!current()) return;
         let message = error instanceof Error ? `${error.name}: ${error.message}` : '未知错误';
@@ -702,13 +727,15 @@ export class RedditRuntime {
         }
       }
     };
-    render();
+    if (deferInitialPaint) this.service.worker.render(entry.owner, render);
+    else render();
     for (const plan of plans) void run(plan.index);
     if (!running.size) { entry.controller = null; entry.state = failed.size ? 'error' : 'done'; delete entry.interactive; this.service.release(entry.owner); scheduleVocabulary(); }
   }
 
   destroy(): void {
     this.destroyed = true; this.tabTitle.destroy(); this.feed.reset(); this.mutations.disconnect(); this.nearObserver.disconnect(); this.visibleObserver.disconnect();
+    clearTimeout(this.reconcileTimer); clearTimeout(this.startTimer);
     document.removeEventListener('click', this.onCommentExpansion, true);
     document.removeEventListener('toggle', this.onCommentExpansion, true);
     document.removeEventListener('visibilitychange', this.onVisibility); window.removeEventListener('popstate', this.onRoute); window.removeEventListener('resize', this.onResize);

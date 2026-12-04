@@ -3,7 +3,7 @@
   <strong>读懂 Reddit 与 X，顺手积累进阶词汇</strong>
   <br><br>
   <a href="https://greasyfork.org/zh-CN/scripts/594954"><img alt="安装脚本" src="https://img.shields.io/badge/Userscript-安装脚本-536af5"></a>
-  <img alt="版本" src="https://img.shields.io/badge/version-0.2.19-536af5">
+  <img alt="版本" src="https://img.shields.io/badge/version-0.2.20-536af5">
   <a href="LICENSE"><img alt="许可证" src="https://img.shields.io/badge/license-MIT-f5de53"></a>
 </div>
 
@@ -16,7 +16,7 @@
 1. 在浏览器中安装 Tampermonkey 等用户脚本管理器，推荐新版 Chrome 或 Edge。
 2. [安装正式脚本](https://greasyfork.org/zh-CN/scripts/594954)。
 3. 打开 Reddit 或 X，默认使用 Google 翻译；从油猴菜单打开「Reddit 翻译设置」或「X 翻译设置」。
-4. 需要 AI 翻译与词汇学习时，配置兼容 Responses API 的服务地址、密钥和模型，选择 AI 并保存应用。
+4. 需要 AI 翻译与词汇学习时，配置兼容 Responses 或 Messages API 的服务地址、密钥和模型，选择 AI 并保存应用。
 
 正式版与本地开发 Loader 只启用一个。与[图像深读](https://github.com/sunbigfly/image-insight)分别安装、分别配置；如同时安装，请关闭图像深读中的重复正文翻译功能。
 
@@ -66,20 +66,21 @@ Reddit 信息流自动隐藏带有推广标记或作者栏广告标签的广告�
 
 | 配置 | 说明 |
 | --- | --- |
-| Base URL | 包含 `/v1`，不包含 `/responses`；例如 `https://your-provider.example/v1` |
+| Base URL | 填写到 `/v1`，例如 `https://your-provider.example/v1` |
 | API Key | 使用你自己的服务密钥，只保存于当前脚本存储 |
 | 模型 | 地址和密钥完整后，从服务的 `/models` 获取可选模型 |
-| 思考深度 | 默认 `low`；支持情况取决于模型和接口 |
-| Fast | 开启后发送 `service_tier: priority`，是否生效由服务决定 |
+| 接口协议 | 默认自动。CommandCode 的 DeepSeek V4.1 Flash 在 `none` 时使用 Messages，其余配置使用 Responses。也可手动选择协议 |
+| 思考深度 | 默认 `none`，优先缩短首字等待。需要轻量思考时可选 `low` |
+| Responses Fast | 可选，开启后发送 `service_tier: priority`，是否生效由服务决定。自动模式开启后使用 Responses |
 | 请求/Token 额度 | 默认为 0，页面不设每分钟请求或 Token 上限。可按服务商额度填写对应上限 |
 
-地址和密钥输入完整并停顿后会自动保存、获取模型。其他设置通过「保存并应用」生效。接口须兼容 Responses 流式输出；不会自动改用 Chat Completions 或其他翻译服务。
+地址和密钥输入完整并停顿后会自动保存、获取模型。其他设置通过「保存并应用」生效。所选接口须支持流式输出，并使用 Bearer 鉴权。
 
 模型生成、网络和代理转发决定首字速度，客户端的快速扫描不代表毫秒级模型输出。稳定提示词前缀和缓存键用于帮助服务端复用，实际 KV/prompt cache 命中以服务返回的使用量为准。
 
 先处理手动展开或重试的内容，再处理视口内的内容。手动操作提交后直接参与调度。视口外的上下预加载合计最多三个视口高度，窗口变化时重新计算。AI 依照从上到下的顺序，先发最上方的首段，再将其余短段合批并行。普通可见批次最多 4 段，并受估算 Token 数限制。每段译文按自己的标识回填，先返回的段落可以直接显示。滚动时会重排尚未发送的任务，AI 预加载离开范围后会取消无订阅的任务。页面最多并行 6 个请求，预加载最多占 2 个。收到 HTTP 429 后，当前页面会按服务返回的等待时间暂停向同一接口和模型派发新请求。
 
-缓存译文及时显示。流式刷新以 80ms 窗口合并，不同内容之间让出主线程。已完成段落和未变化的静态占位保留原节点，流式片段不反复重做词汇高亮。已收到的流式译文会回放给重新出现的组件，词汇生成不阻塞正文显示。
+缓存译文及时显示。滚动时 AI 继续启动请求，画面稳定后再更新译文。视野内和手动展开的正文在页面静止时立即显示首字，后续流式刷新以 80ms 窗口合并。已完成段落和未变化的静态占位保留原节点，已收到的流式译文会回放给重新出现的组件。
 
 点击重试只补失败段落，连续点击复用进行中的任务。批次中已完整返回并通过校验的正文立即缓存，即使后续段落或词汇生成失败，也不重新翻译这部分正文；词汇缓存缺失时只补词汇，并复用正在进行的词汇请求。自动重试退避结束后再次检查缓存，避免其他请求已经成功却又重发。
 

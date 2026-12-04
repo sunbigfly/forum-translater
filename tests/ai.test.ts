@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULTS, loadSettings, normalizeAiBaseUrl, saveSettings, type Settings } from '../src/settings';
 import { aiEntries, ResponseStreamDecoder, translateAi, translateAiBatch } from '../src/translation/ai';
 import { AiBatcher } from '../src/translation/ai-batcher';
+import { createAiRequest } from '../src/translation/ai-request';
 import { TranslationTaskManager } from '../src/translation/translation-task-manager';
 import { readTranslationMetrics } from '../src/translation/metrics';
 import { translate } from '../src/translation/provider';
@@ -20,6 +21,40 @@ beforeEach(() => {
   vi.stubGlobal('GM_setValue', (key: string, value: unknown) => { store.set(key, value); });
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+it('defaults to no reasoning and keeps a saved low effort setting', () => {
+  expect(loadSettings().ai.reasoningEffort).toBe('none');
+  saveSettings({ ...settings, ai: { ...ai, reasoningEffort: 'low' } });
+  expect(loadSettings().ai.reasoningEffort).toBe('low');
+});
+it('uses Messages only for a verified automatic profile or an explicit selection', () => {
+  const commandCode = { ...ai, baseUrl: 'https://api.commandcode.ai/provider/v1/', model: 'deepseek/deepseek-v4.1-flash' };
+  expect(createAiRequest(commandCode, [], 'test').url).toMatch(/\/messages$/);
+  expect(createAiRequest({ ...commandCode, reasoningEffort: 'low' }, [], 'test').url).toMatch(/\/responses$/);
+  expect(createAiRequest({ ...commandCode, fastMode: true }, [], 'test').url).toMatch(/\/responses$/);
+  expect(createAiRequest({ ...commandCode, protocol: 'responses' }, [], 'test').url).toMatch(/\/responses$/);
+  expect(createAiRequest(ai, [], 'test').url).toMatch(/\/responses$/);
+  expect(createAiRequest({ ...ai, protocol: 'messages' }, [], 'test').url).toMatch(/\/messages$/);
+});
+it('streams a Messages translation, skips thinking content and retains protected tokens', async () => {
+  let options: GmRequestOptions | undefined;
+  const abort = vi.fn();
+  vi.stubGlobal('GM_xmlhttpRequest', (value: GmRequestOptions) => { options = value; return { abort }; });
+  const partial = vi.fn();
+  const post = 'Keep ⟦0⟧ in this translation.';
+  const pending = translateAi(post, { ...ai, protocol: 'messages' }, new AbortController().signal, partial);
+  const request = JSON.parse(options?.data as string);
+  expect(options?.headers).toMatchObject({ 'anthropic-version': '2023-06-01' });
+  expect(request).toMatchObject({ stream: true, thinking: { type: 'disabled' }, messages: [{ role: 'user' }] });
+  expect(request.system).toContain('只输出紧凑JSON对象');
+  const thinking = event({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'ignore' } });
+  const initial = thinking + event({ type: 'content_block_delta', delta: { type: 'text_delta', text: '{"section_0":"请保留' } });
+  options?.onprogress?.({ status: 200, responseText: initial });
+  expect(partial.mock.calls).toEqual([['请保留']]);
+  const complete = initial + event({ type: 'content_block_delta', delta: { type: 'text_delta', text: ' ⟦0⟧"}' } }) + event({ type: 'message_stop' });
+  options?.onprogress?.({ status: 200, responseText: complete });
+  await expect(pending).resolves.toBe('请保留 ⟦0⟧');
+  expect(abort).toHaveBeenCalledOnce();
+});
 it('decodes cumulative fragmented SSE without duplicating deltas and rejects failed output', () => {
   const decoder = new ResponseStreamDecoder();
   expect(decoder.push(body.slice(0, 13))).toBe('');
@@ -132,7 +167,7 @@ it('uses the HN Responses contract and validates protected placeholders', async 
   expect(options?.url).toBe('https://example.com/v1/responses');
   expect(options?.headers?.Authorization).toBe('Bearer test-only-key');
   if (typeof options?.data !== 'string') throw new Error('Missing JSON request body');
-  expect(JSON.parse(options.data)).toMatchObject({ model: 'test-model', stream: true, store: false, reasoning: { effort: 'low' } });
+  expect(JSON.parse(options.data)).toMatchObject({ model: 'test-model', stream: true, store: false, reasoning: { effort: 'none' } });
   await expect(translate('Hello ⟦1⟧', settings, new AbortController().signal)).rejects.toThrow('占位符不匹配');
 });
 it('rejects truncated streams, mismatched sections, HTTP failures and aborts its transport', async () => {

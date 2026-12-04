@@ -1,6 +1,7 @@
 import { decodeResponse, ResponseStreamDecoder } from './translation/ai';
 import { measureRequest } from './translation/metrics';
 import { TranslationRateLimitError } from './translation/retry';
+import type { AiRequest } from './translation/ai-request';
 
 // Only publish complete array entries; braces inside JSON strings are ordinary text.
 export function completedVocabularyEntries(text: string): unknown[] {
@@ -25,7 +26,7 @@ export function completedVocabularyEntries(text: string): unknown[] {
   return result;
 }
 
-export function requestVocabularyText(url: string, signal: AbortSignal, body: unknown, key: string, onPartial: (text: string) => void): Promise<string> {
+export function requestVocabularyText(request: AiRequest, signal: AbortSignal, onPartial: (text: string) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     let settled = false; let handle: { abort(): void } | undefined;
@@ -49,7 +50,7 @@ export function requestVocabularyText(url: string, signal: AbortSignal, body: un
         let decoded: unknown;
         try { decoded = JSON.parse(value); } catch { return; }
         if (Array.isArray(decoded)) {
-          // Give the final Responses event a chance to report cache usage.
+          // Give the final stream event a chance to report cache usage.
           // Some compatible providers never send it, so keep the completed array
           // as a bounded fallback rather than holding a background slot forever.
           if (stream.done) { finish(undefined, value); handle?.abort(); void reader?.cancel().catch(() => undefined); }
@@ -89,8 +90,7 @@ export function requestVocabularyText(url: string, signal: AbortSignal, body: un
       finally { reader.releaseLock(); }
     };
     try {
-      handle = GM_xmlhttpRequest({ method: 'POST', url, anonymous: true, timeout: 60000, responseType: 'stream',
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' }, data: JSON.stringify(body),
+      handle = GM_xmlhttpRequest({ ...request, method: 'POST', anonymous: true, timeout: 60000, responseType: 'stream',
         onloadstart: response => { void consume(response); },
         onprogress: response => { if (!reading && response.status === 200) progress(response.responseText); },
         onload: response => { if (response.response && typeof response.response === 'object' && 'getReader' in response.response) void consume(response); else if (!reading) complete(response); },
