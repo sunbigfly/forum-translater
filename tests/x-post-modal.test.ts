@@ -27,7 +27,7 @@ it('reuses the native modal type and full Post component while preserving origin
   expect(document.documentElement.hasAttribute('data-ft-x-post-layout')).toBe(true);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(post.type).toBe(modalType); expect(post.props.component).toBe(nativePost);
-  expect(post.props).toMatchObject({ exact: true, path: props.path, modalSize: 'full', withBackground: true, disableAnimation: true });
+  expect(post.props).toMatchObject({ exact: true, path: props.path, modalSize: 'full', withBackground: true, restoreBackgroundFromPreviousPath: true, disableAnimation: true });
   expect(other.type).toBe(modalType); expect(other.props).toEqual({ path: '/user/status/:statusId/analytics' });
   expect(document.querySelector('main')).toBe(root); expect(root.querySelector('video')).toBe(video);
   const installed = post.props; modal.reconcile(); expect(post.props).toBe(installed);
@@ -94,6 +94,24 @@ it('marks the inner native scroll dialog, not the zero-height wrapper, and remov
   modal.reconcile(); expect(dialog.hasAttribute('data-ft-x-native-post')).toBe(true);
   expect(wrapper.hasAttribute('data-ft-x-native-post')).toBe(false);
   route.pathname = '/home'; modal.reconcile(); expect(dialog.hasAttribute('data-ft-x-native-post')).toBe(false);
+});
+
+it('switches the active native dialog without replacing the parent thread DOM', () => {
+  host(); modal.reconcile();
+  const parent = document.createElement('div'); parent.setAttribute('role', 'dialog');
+  parent.innerHTML = '<main data-testid="primaryColumn"><button data-testid="app-bar-back"></button><article>Parent comment</article></main>';
+  document.body.append(parent); route.pathname = '/user/status/123'; modal.reconcileSurface();
+  const reply = parent.querySelector('article'); if (!reply) throw new Error('Missing parent reply');
+  const child = document.createElement('div'); child.setAttribute('role', 'dialog');
+  child.innerHTML = '<main data-testid="primaryColumn"><button data-testid="app-bar-back"></button><article>Child thread</article></main>';
+  document.body.append(child); route.pathname = '/user/status/456'; modal.reconcileSurface();
+  expect(parent.hasAttribute('data-ft-x-native-post')).toBe(false);
+  expect(child.hasAttribute('data-ft-x-native-post')).toBe(true);
+  expect(isXPostBackground(reply)).toBe(true);
+  child.remove(); route.pathname = '/user/status/123'; modal.reconcileSurface();
+  expect(parent.hasAttribute('data-ft-x-native-post')).toBe(true);
+  expect(parent.querySelector('article')).toBe(reply);
+  expect(isXPostBackground(reply)).toBe(false);
 });
 
 it('does not overwrite later host changes on teardown', () => {

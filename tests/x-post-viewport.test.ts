@@ -186,6 +186,15 @@ it('opens the route target below the sticky header, ignoring the parent thread a
   expect(surface.scrollTop).toBe(300); expect(scrollModal).toHaveBeenCalledOnce();
 });
 
+it('focuses the clicked post in the front dialog when both retained and new threads contain it', async () => {
+  const background = postModal();
+  const front = postModal();
+  path.pathname = '/person/status/123'; view.reconcile();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(background.scrollModal).not.toHaveBeenCalled();
+  expect(front.scrollModal).toHaveBeenCalledExactlyOnceWith({ top: 928, left: 0, behavior: 'instant' });
+});
+
 it('waits for the modal and target to render and measures the final layout', async () => {
   path.pathname = '/person/status/123'; view.reconcile();
   await vi.advanceTimersByTimeAsync(300); const { surface, target, scrollModal } = postModal();
@@ -224,6 +233,58 @@ it('lets return restoration keep the clicked row offset instead of focusing the 
   scrollModal.mockClear(); view.restore(); path.pathname = '/person/status/123'; surface.scrollTop = 300; view.reconcile();
   await vi.advanceTimersByTimeAsync(400);
   expect(scrollModal).toHaveBeenCalledExactlyOnceWith({ top: 800, left: 0, behavior: 'instant' });
+});
+
+it('holds the clicked comment at the same height through delayed thread replacement and scroll resets', async () => {
+  const parentRoute = '/person/status/123';
+  const childRoute = '/person/status/456';
+  path.pathname = parentRoute;
+  view.reconcile();
+  const mount = (documentTop: number) => {
+    const { surface, target } = postModal();
+    const reply = target.cloneNode(true) as HTMLElement;
+    reply.querySelector('a')?.setAttribute('href', childRoute);
+    const wrapper = document.createElement('div');
+    wrapper.setAttribute('role', 'button');
+    wrapper.append(reply);
+    target.parentElement?.append(wrapper);
+    reply.getBoundingClientRect = () => {
+      const top = documentTop - surface.scrollTop;
+      return { ...target.getBoundingClientRect(), top, bottom: top + 200 };
+    };
+    return { surface, reply };
+  };
+  const initial = mount(1200);
+  await vi.advanceTimersByTimeAsync(250);
+  initial.surface.scrollTop = 800;
+  const entryTop = initial.reply.getBoundingClientRect().top;
+  initial.reply.click();
+  path.pathname = childRoute;
+  view.reconcile();
+
+  view.restore();
+  path.pathname = parentRoute;
+  initial.surface.scrollTop = 0;
+  view.reconcile();
+  expect(initial.reply.getBoundingClientRect().top).toBe(entryTop);
+  await vi.advanceTimersByTimeAsync(2100);
+
+  initial.surface.remove();
+  const returned = mount(1540);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(returned.reply.getBoundingClientRect().top).toBe(entryTop);
+  returned.surface.scrollTop = 200;
+  returned.surface.dispatchEvent(new Event('scroll'));
+  await vi.advanceTimersByTimeAsync(20);
+  expect(returned.reply.getBoundingClientRect().top).toBe(entryTop);
+  expect(scroll).not.toHaveBeenCalled();
+
+  returned.surface.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+  returned.surface.scrollTop = 300;
+  returned.surface.dispatchEvent(new Event('scroll'));
+  returned.reply.append('Updated reply');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(returned.surface.scrollTop).toBe(300);
 });
 
 it('abandons entry positioning on route changes, missing targets and teardown', async () => {

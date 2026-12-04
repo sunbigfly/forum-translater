@@ -4,6 +4,20 @@ export const isXPostPath = (path: string): boolean => /^\/(?:[^/]+\/status|i\/we
 const isPost = (): boolean => isXPostPath(location.pathname ?? '');
 const marker = 'data-ft-x-native-post';
 const backgroundMarker = 'data-ft-x-post-background';
+const primaryColumn = '[data-testid="primaryColumn"]';
+const postSurface = '[role="dialog"],[data-ft-x-native-post]';
+const hidden = '[aria-hidden="true"],[hidden],[inert]';
+function postColumns(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>(primaryColumn)].filter(column => !column.closest(hidden)
+    && [...column.querySelectorAll('[data-testid="app-bar-back"]')].some(back => back.closest(primaryColumn) === column));
+}
+function activeDialogColumn(columns: readonly HTMLElement[]): HTMLElement | undefined {
+  return columns.filter(column => column.closest(postSurface)).at(-1);
+}
+export function activeXPostColumn(): HTMLElement | undefined {
+  const columns = postColumns();
+  return activeDialogColumn(columns) ?? columns[0];
+}
 export function isXPostBackground(element: HTMLElement): boolean {
   const background = element.closest(`[${backgroundMarker}]`);
   // X may restore the URL before releasing the background's visibility lock.
@@ -34,6 +48,7 @@ export class XPostModal {
   private patches: Patch[] = [];
   private root: HTMLElement | undefined;
   private surface: HTMLElement | undefined;
+  private postColumns = new Map<HTMLElement, string>();
 
   reconcile(): void {
     const root = [...document.querySelectorAll<HTMLElement>('[data-testid="primaryColumn"]')].find(node => !node.closest('[role="dialog"]'));
@@ -49,13 +64,28 @@ export class XPostModal {
       }
       this.install(root);
     }
-    // X has an outer zero-height dialog wrapper and an inner viewport-sized dialog.
-    // Only the nearest dialog owns scrolling; styling the outer wrapper clips the thread.
-    const surface = isPost() && this.patches.length ? [...document.querySelectorAll<HTMLElement>('[role="dialog"] [data-testid="primaryColumn"]')]
-      .find(node => node.querySelector('[data-testid="app-bar-back"]'))?.closest<HTMLElement>('[role="dialog"]') ?? undefined : undefined;
+    this.reconcileSurface();
+  }
+
+  reconcileSurface(): void {
+    // The inner dialog owns scrolling. Native routing can keep several
+    // Post dialogs mounted, with the active one after its backgrounds.
+    const column = isPost() && this.patches.length ? activeDialogColumn(postColumns()) : undefined;
+    const surface = column?.closest<HTMLElement>('[role="dialog"]') ?? undefined;
     if (surface !== this.surface) {
       this.surface?.removeAttribute(marker); this.surface = surface;
       surface?.setAttribute(marker, '');
+    }
+    if (column && !this.postColumns.has(column)) this.postColumns.set(column, location.pathname);
+    for (const [previous, path] of this.postColumns) {
+      if (!previous.isConnected || !isPost()) {
+        previous.removeAttribute(backgroundMarker);
+        this.postColumns.delete(previous);
+      } else if (previous === column && path !== location.pathname) {
+        previous.removeAttribute(backgroundMarker);
+      } else if (previous.getAttribute(backgroundMarker) !== path) {
+        previous.setAttribute(backgroundMarker, path);
+      }
     }
   }
 
@@ -83,7 +113,7 @@ export class XPostModal {
         // Production React elements are writable. If X freezes/changes them, preserve normal navigation.
         if (!Object.getOwnPropertyDescriptor(route, 'type')?.writable || !Object.getOwnPropertyDescriptor(route, 'props')?.writable) continue;
         const props = data(route.props);
-        const installed = { ...props, modalSize: 'full', withBackground: true, disableAnimation: true, shouldAlwaysDisplayModal: () => true };
+        const installed = { ...props, modalSize: 'full', withBackground: true, restoreBackgroundFromPreviousPath: true, disableAnimation: true, shouldAlwaysDisplayModal: () => true };
         const patch: Patch = { route, type: route.type, props: route.props, installedType: modalType, installed };
         const path = String(props?.path);
         const alias = path.startsWith('/i/web/status/') ? '/i/web/status/' : path.startsWith('/i/thread/') ? '/i/thread/' : undefined;
@@ -115,6 +145,8 @@ export class XPostModal {
   destroy(): void {
     document.documentElement.removeAttribute('data-ft-x-post-layout');
     this.surface?.removeAttribute(marker); this.surface = undefined; this.root?.removeAttribute(backgroundMarker); this.root = undefined;
+    for (const column of this.postColumns.keys()) column.removeAttribute(backgroundMarker);
+    this.postColumns.clear();
     for (const patch of this.patches) {
       if (patch.extra) {
         const index = patch.extra.parent.indexOf(patch.extra.route);

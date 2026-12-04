@@ -15,6 +15,7 @@ const isAvailable = (node: Element): boolean => !node.closest('[hidden],[inert],
 export class XLayout {
   private viewport: XPostViewport | undefined;
   private posts = new XPostModal();
+  private postPath = location.pathname;
   private observer: MutationObserver | undefined;
   private work: ScrollIdleQueue | undefined;
   private hidden = new Set<HTMLElement>();
@@ -46,6 +47,7 @@ export class XLayout {
     this.toggle = toggle;
     this.observer = new MutationObserver(records => {
       if (records.every(isOwnedMutation)) return;
+      if (this.postPath !== location.pathname) this.onRoute();
       // Host hydration and player updates must not trigger full-feed scans mid-swipe.
       this.work?.render('posts', () => { this.posts.reconcile(); this.viewport?.reconcile(); }, 150);
       this.work?.render('videos', () => this.videos?.reconcile(), 150);
@@ -117,7 +119,11 @@ export class XLayout {
     }
   }
   private restoreIcons(): void { for (const node of this.hidden) node.removeAttribute('data-ft-x-hidden-icon'); this.hidden.clear(); }
-  private onRoute = (): void => { this.viewport?.reconcile(); };
+  private onRoute = (): void => {
+    this.postPath = location.pathname;
+    this.posts.reconcileSurface();
+    this.viewport?.reconcile();
+  };
   private exitPost = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing || document.fullscreenElement) return;
     const path = location.pathname ?? '';

@@ -576,8 +576,14 @@ it('restores rendered paragraphs and CET6 nodes before scroll idle when X remoun
   expect(cacheRead).not.toHaveBeenCalled(); expect(cacheScan).not.toHaveBeenCalled();
 });
 
-it.each(['/home', '/user/status/111'])('keeps partial translations and vocabulary mounted while returning to %s before the background is unhidden', async pathname => {
-  const route = { hostname: 'x.com', href: `https://x.com${pathname}`, pathname }; vi.stubGlobal('location', route);
+it.each([
+  ['/home', 'google'],
+  ['/user/status/111', 'ai'],
+] as const)('keeps partial translations and vocabulary mounted while returning to %s before the background is unhidden', async (pathname, provider) => {
+  const route: { hostname: string; href: string; pathname: string } = { hostname: 'x.com', href: `https://x.com${pathname}`, pathname };
+  vi.stubGlobal('location', route);
+  service.destroy();
+  service = new TranslationService({ ...DEFAULTS, enabled: true, provider }, new TranslationCache());
   document.body.innerHTML = '<div id="page"><main><article data-testid="tweet"><a href="/user/status/123"><time>Now</time></a><div data-testid="tweetText">First paragraph\n\nSecond paragraph</div></article></main></div>';
   const feed = document.querySelector('main'); const page = document.querySelector('#page'); const root = document.querySelector('[data-testid="tweetText"]');
   if (!feed || !page || !root) throw new Error('Missing feed');
@@ -592,6 +598,7 @@ it.each(['/home', '/user/status/111'])('keeps partial translations and vocabular
   const boxes = [...feed.querySelectorAll('[data-ft-owned="translation"]')];
   const learning = feed.querySelector('[data-ft-owned="learning"]'); expect(learning).not.toBeNull();
   route.pathname = '/user/status/123'; route.href = `https://x.com${route.pathname}`; page.setAttribute('aria-hidden', 'true');
+  Observer.instances[0]?.emit(root, false); Observer.instances[1]?.emit(root, false);
   window.dispatchEvent(new PopStateEvent('popstate')); await settle();
   // Esc can commit the URL before X removes its modal scroll/visibility lock.
   route.pathname = pathname; route.href = `https://x.com${pathname}`;

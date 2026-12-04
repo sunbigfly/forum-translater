@@ -86,7 +86,7 @@ export class RedditRuntime {
     this.nearObserver = new IntersectionObserver(changes => {
       for (const change of changes) {
         const entry = this.entries.get(change.target as HTMLElement);
-        if (!entry) continue;
+        if (!entry || isXPostBackground(entry.element)) continue;
         const wasNear = entry.near;
         entry.near = change.isIntersecting;
         if (entry.near) this.start(entry);
@@ -97,7 +97,7 @@ export class RedditRuntime {
     this.visibleObserver = new IntersectionObserver(changes => {
       for (const change of changes) {
         const entry = this.entries.get(change.target as HTMLElement);
-        if (!entry) continue;
+        if (!entry || isXPostBackground(entry.element)) continue;
         entry.visible = change.isIntersecting;
         if (entry.visible) { this.service.promote(entry.owner, 'visible'); this.start(entry); }
         else {

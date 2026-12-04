@@ -3,7 +3,7 @@
 // @name:en      Forum Translator
 // @description:en Translate Reddit and X paragraph by paragraph, learn advanced vocabulary, and resize media proportionally.
 // @namespace    sunbigfly/forum-translater
-// @version      0.2.16
+// @version      0.2.17
 // @description  逐段翻译 Reddit 与 X，提取六级及以上词汇，支持流式译文、单词收藏和 X 图片视频等比缩放。
 // @homepageURL  https://github.com/sunbigfly/forum-translater
 // @supportURL   https://github.com/sunbigfly/forum-translater/issues
@@ -3084,6 +3084,19 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   var isPost = () => isXPostPath(location.pathname ?? "");
   var marker = "data-ft-x-native-post";
   var backgroundMarker = "data-ft-x-post-background";
+  var primaryColumn = '[data-testid="primaryColumn"]';
+  var postSurface = '[role="dialog"],[data-ft-x-native-post]';
+  var hidden = '[aria-hidden="true"],[hidden],[inert]';
+  function postColumns() {
+    return [...document.querySelectorAll(primaryColumn)].filter((column) => !column.closest(hidden) && [...column.querySelectorAll('[data-testid="app-bar-back"]')].some((back) => back.closest(primaryColumn) === column));
+  }
+  function activeDialogColumn(columns) {
+    return columns.filter((column) => column.closest(postSurface)).at(-1);
+  }
+  function activeXPostColumn() {
+    const columns = postColumns();
+    return activeDialogColumn(columns) ?? columns[0];
+  }
   function isXPostBackground(element) {
     const background = element.closest(`[${backgroundMarker}]`);
     return element.isConnected && !!background && (isPost() && background.getAttribute(backgroundMarker) !== location.pathname || !!background.closest('[aria-hidden="true"]'));
@@ -3104,6 +3117,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     patches = [];
     root;
     surface;
+    postColumns = /* @__PURE__ */ new Map();
     reconcile() {
       const root = [...document.querySelectorAll('[data-testid="primaryColumn"]')].find((node2) => !node2.closest('[role="dialog"]'));
       if (root && root !== this.root) {
@@ -3120,11 +3134,26 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         }
         this.install(root);
       }
-      const surface = isPost() && this.patches.length ? [...document.querySelectorAll('[role="dialog"] [data-testid="primaryColumn"]')].find((node2) => node2.querySelector('[data-testid="app-bar-back"]'))?.closest('[role="dialog"]') ?? void 0 : void 0;
+      this.reconcileSurface();
+    }
+    reconcileSurface() {
+      const column = isPost() && this.patches.length ? activeDialogColumn(postColumns()) : void 0;
+      const surface = column?.closest('[role="dialog"]') ?? void 0;
       if (surface !== this.surface) {
         this.surface?.removeAttribute(marker);
         this.surface = surface;
         surface?.setAttribute(marker, "");
+      }
+      if (column && !this.postColumns.has(column)) this.postColumns.set(column, location.pathname);
+      for (const [previous, path] of this.postColumns) {
+        if (!previous.isConnected || !isPost()) {
+          previous.removeAttribute(backgroundMarker);
+          this.postColumns.delete(previous);
+        } else if (previous === column && path !== location.pathname) {
+          previous.removeAttribute(backgroundMarker);
+        } else if (previous.getAttribute(backgroundMarker) !== path) {
+          previous.setAttribute(backgroundMarker, path);
+        }
       }
     }
     install(root) {
@@ -3148,7 +3177,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           if (this.patches.some((patch2) => patch2.route === route2) || route2.type === modalType) continue;
           if (!Object.getOwnPropertyDescriptor(route2, "type")?.writable || !Object.getOwnPropertyDescriptor(route2, "props")?.writable) continue;
           const props = data(route2.props);
-          const installed = { ...props, modalSize: "full", withBackground: true, disableAnimation: true, shouldAlwaysDisplayModal: () => true };
+          const installed = { ...props, modalSize: "full", withBackground: true, restoreBackgroundFromPreviousPath: true, disableAnimation: true, shouldAlwaysDisplayModal: () => true };
           const patch = { route: route2, type: route2.type, props: route2.props, installedType: modalType, installed };
           const path = String(props?.path);
           const alias = path.startsWith("/i/web/status/") ? "/i/web/status/" : path.startsWith("/i/thread/") ? "/i/thread/" : void 0;
@@ -3183,6 +3212,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.surface = void 0;
       this.root?.removeAttribute(backgroundMarker);
       this.root = void 0;
+      for (const column of this.postColumns.keys()) column.removeAttribute(backgroundMarker);
+      this.postColumns.clear();
       for (const patch of this.patches) {
         if (patch.extra) {
           const index = patch.extra.parent.indexOf(patch.extra.route);
@@ -4476,7 +4507,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.nearObserver = new IntersectionObserver((changes) => {
         for (const change of changes) {
           const entry = this.entries.get(change.target);
-          if (!entry) continue;
+          if (!entry || isXPostBackground(entry.element)) continue;
           const wasNear = entry.near;
           entry.near = change.isIntersecting;
           if (entry.near) this.start(entry);
@@ -4487,7 +4518,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.visibleObserver = new IntersectionObserver((changes) => {
         for (const change of changes) {
           const entry = this.entries.get(change.target);
-          if (!entry) continue;
+          if (!entry || isXPostBackground(entry.element)) continue;
           entry.visible = change.isIntersecting;
           if (entry.visible) {
             this.service.promote(entry.owner, "visible");
@@ -5965,16 +5996,29 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
 
   // src/x-post-viewport.ts
   var route = () => `${location.pathname}${location.search ?? ""}`;
+  var unavailable = '[aria-hidden="true"],[hidden],[inert]';
   function postId(article) {
     const timestamp = article.querySelector('a[href*="/status/"]:has(time)');
     const link2 = timestamp ?? article.querySelector('a[href*="/status/"]');
     return /\/status\/(\d+)/.exec(link2?.getAttribute("href") ?? "")?.[1];
+  }
+  function scrollContainer(article) {
+    for (let parent = article.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+      if (parent.hasAttribute("data-ft-x-native-post")) return parent;
+      if (parent.scrollHeight > parent.clientHeight && /^(?:auto|scroll|overlay)$/.test(getComputedStyle(parent).overflowY)) return parent;
+    }
+    return null;
+  }
+  function scrollByOffset(container, delta) {
+    if (container) container.scrollTo({ top: Math.max(0, container.scrollTop + delta), left: container.scrollLeft, behavior: "instant" });
+    else window.scrollTo({ top: Math.max(0, scrollY + delta), left: scrollX, behavior: "instant" });
   }
   var XPostViewport = class {
     snapshots = [];
     timer;
     restoreFrame;
     restoreObserver;
+    sizeObserver;
     pendingRestore;
     focusTimer;
     currentRoute = route();
@@ -5995,9 +6039,11 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         return;
       }
       const article = target?.closest('article[data-testid="tweet"]');
-      if (!article || target?.closest('[data-ft-owned],button,[role="button"],input,textarea,video')) return;
-      const link2 = target?.closest("a");
-      if (link2 && !isXPostPath(link2.getAttribute("href") ?? "")) return;
+      if (!article || target?.closest("[data-ft-owned]")) return;
+      const link2 = target?.closest("a[href]");
+      const control = target?.closest('button,[role="button"],input,textarea,video');
+      if (link2 && (!isXPostPath(link2.pathname) || link2.target === "_blank")) return;
+      if (!link2 && control && control !== article && article.contains(control)) return;
       this.cancel();
       const anchor = postId(article);
       const rect = article.getBoundingClientRect();
@@ -6005,7 +6051,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const currentRoute = route();
       const existing = this.snapshots.findIndex((snapshot) => snapshot.route === currentRoute);
       if (existing >= 0) this.snapshots.splice(existing);
-      this.snapshots.push({ route: currentRoute, width: innerWidth, anchor, top: rect.top, container: article.closest("[data-ft-x-native-post]") });
+      this.snapshots.push({ route: currentRoute, width: innerWidth, anchor, top: rect.top, container: scrollContainer(article) });
       if (this.snapshots.length > 20) this.snapshots.shift();
     };
     reconcile() {
@@ -6028,10 +6074,10 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const focus = (settled = false) => {
         this.focusTimer = void 0;
         if (route() !== currentRoute || Date.now() >= deadline) return;
-        const surface = document.querySelector("[data-ft-x-native-post]");
-        const primary = surface?.querySelector('[data-testid="primaryColumn"]');
+        const primary = activeXPostColumn();
         const anchor = [...primary?.querySelectorAll('article[data-testid="tweet"]') ?? []].find((node2) => postId(node2) === id);
-        if (!surface || !primary || !anchor || surface.getBoundingClientRect().height <= 0 || anchor.getBoundingClientRect().height <= 0) {
+        const surface = anchor ? scrollContainer(anchor) : null;
+        if (!primary || !anchor || surface && surface.getBoundingClientRect().height <= 0 || anchor.getBoundingClientRect().height <= 0) {
           this.focusTimer = setTimeout(() => focus(), 100);
           return;
         }
@@ -6039,17 +6085,17 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           this.focusTimer = setTimeout(() => focus(true), 200);
           return;
         }
-        let top = surface.getBoundingClientRect().top;
+        let top = surface?.getBoundingClientRect().top ?? 0;
         for (let node2 = primary.querySelector('[data-testid="app-bar-back"]'); node2 && node2 !== primary; node2 = node2.parentElement) {
           if (["sticky", "fixed"].includes(getComputedStyle(node2).position)) top = Math.max(top, node2.getBoundingClientRect().bottom);
         }
         const delta = anchor.getBoundingClientRect().top - (top + 12);
-        if (Math.abs(delta) > 1) surface.scrollTo({ top: Math.max(0, surface.scrollTop + delta), left: surface.scrollLeft, behavior: "instant" });
+        if (Math.abs(delta) > 1) scrollByOffset(surface, delta);
       };
       this.focusTimer = setTimeout(() => focus(), 0);
     }
     restore() {
-      if (this.pendingRestore) return;
+      if (this.pendingRestore && !this.pendingRestore.restored) return;
       const snapshot = this.snapshots.at(-1);
       if (!snapshot || snapshot.route === route() || snapshot.width !== innerWidth) return;
       this.snapshots.pop();
@@ -6058,70 +6104,78 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     beginRestore(snapshot) {
       this.cancel();
       this.returningRoute = snapshot.route;
-      this.pendingRestore = { snapshot, origin: route(), applied: false, microtaskChecked: false };
-      this.restoreObserver = new MutationObserver(() => this.restoreReady());
+      const pending = { snapshot, origin: route(), restored: false };
+      this.pendingRestore = pending;
+      this.restoreObserver = new MutationObserver((records) => {
+        if (pending.restored && this.restoreFrame !== void 0) return;
+        const column = pending.column;
+        if (!column?.isConnected || records.some((record3) => column.contains(record3.target) || record3.target.contains(column))) this.restoreReady();
+      });
       this.restoreObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-hidden", "hidden", "style", "data-ft-x-native-post"] });
+      window.addEventListener("scroll", this.onNativeScroll, { capture: true, passive: true });
       this.timer = setTimeout(this.cancel, 2e3);
       this.restoreReady();
-      if (this.pendingRestore && this.restoreFrame === void 0) {
-        this.restoreFrame = requestAnimationFrame(() => {
-          this.restoreFrame = void 0;
-          this.restoreReady();
-        });
-      }
+      this.checkOnFrame();
     }
     restoreReady() {
       const pending = this.pendingRestore;
       if (!pending) return;
-      if (innerWidth !== pending.snapshot.width || route() !== pending.origin && route() !== pending.snapshot.route) {
+      const currentRoute = route();
+      if (innerWidth !== pending.snapshot.width || currentRoute !== pending.snapshot.route && (pending.restored || currentRoute !== pending.origin)) {
         this.cancel();
         return;
       }
-      if (pending.applied || route() !== pending.snapshot.route || !this.correctOffset(pending.snapshot)) return;
-      pending.applied = true;
-      if (this.restoreFrame !== void 0) cancelAnimationFrame(this.restoreFrame);
-      this.restoreFrame = void 0;
-      if (pending.microtaskChecked) {
-        this.finishRestore(pending);
-        return;
-      }
-      pending.microtaskChecked = true;
+      if (currentRoute !== pending.snapshot.route || !this.correctOffset(pending) || pending.restored) return;
+      pending.restored = true;
+      clearTimeout(this.timer);
+      this.timer = void 0;
       queueMicrotask(() => {
         if (this.pendingRestore !== pending) return;
-        if (route() !== pending.snapshot.route || innerWidth !== pending.snapshot.width) {
-          this.cancel();
-          return;
-        }
-        if (!this.correctOffset(pending.snapshot)) {
-          pending.applied = false;
-          this.restoreFrame = requestAnimationFrame(() => {
-            this.restoreFrame = void 0;
-            this.restoreReady();
-          });
-          return;
-        }
-        this.finishRestore(pending);
+        this.restoreReady();
       });
+      this.checkOnFrame();
     }
-    finishRestore(pending) {
-      this.restoreObserver?.disconnect();
+    checkOnFrame() {
+      if (!this.pendingRestore || this.restoreFrame !== void 0) return;
       this.restoreFrame = requestAnimationFrame(() => {
         this.restoreFrame = void 0;
-        if (this.pendingRestore !== pending) return;
-        if (route() === pending.snapshot.route && innerWidth === pending.snapshot.width) this.correctOffset(pending.snapshot);
-        this.cancel();
+        this.restoreReady();
       });
     }
-    correctOffset(snapshot) {
-      const anchor = [...(snapshot.container?.isConnected ? snapshot.container : document).querySelectorAll('[data-testid="primaryColumn"] article[data-testid="tweet"]')].find((node2) => postId(node2) === snapshot.anchor && !node2.closest('[aria-hidden="true"],[hidden]'));
-      if (!anchor) return false;
+    onNativeScroll = (event) => {
+      const pending = this.pendingRestore;
+      if (!pending || route() !== pending.snapshot.route) return;
+      const target = event.target;
+      if (target === document || target === window || target instanceof Element && target.contains(pending.anchor ?? pending.snapshot.container)) {
+        this.checkOnFrame();
+      }
+    };
+    correctOffset(pending) {
+      const { snapshot } = pending;
+      const root = snapshot.container?.isConnected ? snapshot.container : document;
+      const matches = (node2) => root.contains(node2) && !node2.closest(unavailable) && postId(node2) === snapshot.anchor;
+      const previous = pending.anchor;
+      const anchor = previous && matches(previous) ? previous : [...root.querySelectorAll('[data-testid="primaryColumn"] article[data-testid="tweet"]')].find(matches);
+      if (!anchor) {
+        delete pending.anchor;
+        return false;
+      }
+      pending.anchor = anchor;
       const rect = anchor.getBoundingClientRect();
       if (rect.height <= 0) return false;
+      const column = anchor.closest('[data-testid="primaryColumn"]') ?? anchor;
+      if (column !== pending.column || anchor !== previous) {
+        pending.column = column;
+        if (typeof ResizeObserver === "function") {
+          this.sizeObserver ??= new ResizeObserver(() => this.restoreReady());
+          this.sizeObserver.disconnect();
+          this.sizeObserver.observe(column);
+          if (anchor !== column) this.sizeObserver.observe(anchor);
+        }
+      }
       const delta = rect.top - snapshot.top;
       if (Math.abs(delta) > 1) {
-        const container = anchor.closest("[data-ft-x-native-post]");
-        if (container) container.scrollTo({ top: Math.max(0, container.scrollTop + delta), left: container.scrollLeft, behavior: "instant" });
-        else window.scrollTo({ top: Math.max(0, scrollY + delta), left: scrollX, behavior: "instant" });
+        scrollByOffset(scrollContainer(anchor), delta);
         const corrected = anchor.getBoundingClientRect();
         return corrected.height > 0 && Math.abs(corrected.top - snapshot.top) <= 1;
       }
@@ -6135,6 +6189,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.restoreObserver?.disconnect();
       this.restoreObserver = void 0;
       this.pendingRestore = void 0;
+      this.sizeObserver?.disconnect();
+      this.sizeObserver = void 0;
+      window.removeEventListener("scroll", this.onNativeScroll, true);
       clearTimeout(this.focusTimer);
       this.focusTimer = void 0;
     };
@@ -6409,7 +6466,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   // src/x-layout.ts
   var launchers = '[data-testid="GrokDrawer"],[data-testid="DMDrawer"],button[aria-label*="Grok"],[role="button"][aria-label*="Grok"],a[href="/i/grok"],[aria-label="Chat"],[aria-label="聊天"],[aria-label="Messages"],[aria-label="私信"]';
   var dialogSelector = '[role="dialog"],dialog[open]';
-  var primaryColumn = '[data-testid="primaryColumn"]';
+  var primaryColumn2 = '[data-testid="primaryColumn"]';
   var isAvailable = (node2) => !node2.closest('[hidden],[inert],[aria-hidden="true"]');
   var XLayout = class {
     constructor(settings, save) {
@@ -6452,6 +6509,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.toggle = toggle;
       this.observer = new MutationObserver((records) => {
         if (records.every(isOwnedMutation)) return;
+        if (this.postPath !== location.pathname) this.onRoute();
         this.work?.render("posts", () => {
           this.posts.reconcile();
           this.viewport?.reconcile();
@@ -6468,6 +6526,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     }
     viewport;
     posts = new XPostModal();
+    postPath = location.pathname;
     observer;
     work;
     hidden = /* @__PURE__ */ new Set();
@@ -6552,6 +6611,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.hidden.clear();
     }
     onRoute = () => {
+      this.postPath = location.pathname;
+      this.posts.reconcileSurface();
       this.viewport?.reconcile();
     };
     exitPost = (event) => {
@@ -6564,10 +6625,10 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         const dialog = button2.closest(dialogSelector);
         if (!dialog) return false;
         if (dialog.hasAttribute("data-ft-x-native-post")) return true;
-        const column = button2.closest(primaryColumn);
+        const column = button2.closest(primaryColumn2);
         return !!column && [...column.querySelectorAll('article[data-testid="tweet"]')].some((tweet) => tweet.closest(dialogSelector) === dialog);
       }).at(-1);
-      const back = modalBack ?? (postRoute ? backs.find((button2) => button2.closest(primaryColumn) && !button2.closest(dialogSelector)) : void 0);
+      const back = modalBack ?? (postRoute ? backs.find((button2) => button2.closest(primaryColumn2) && !button2.closest(dialogSelector)) : void 0);
       if (!back) return;
       const post = modalBack?.closest(dialogSelector) ?? null;
       const blocksPost = (node2) => isAvailable(node2) && node2 !== post && !node2.contains(post) && (!post || node2.getRootNode() !== document || !!(post.compareDocumentPosition(node2) & Node.DOCUMENT_POSITION_FOLLOWING));
