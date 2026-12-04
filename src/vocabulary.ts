@@ -91,13 +91,16 @@ export async function collectVocabulary(source: string, settings: Settings, task
   const result = await withTranslationRetry(async () => {
     const reused = cachedResult();
     if (reused !== undefined) return reused;
-    return tasks.request({ key: `vocabulary:${key}`, serviceKey: `ai:${normalizeAiBaseUrl(settings.ai.baseUrl)}:${settings.ai.model}`, priority: scheduling?.priority() ?? 'prefetch', signal, quota: settings.ai, estimatedTokens: Math.ceil((text.length + translation.slice(0, 18000).length + VOCABULARY_PROMPT.length) * 1.5) }, async requestSignal => {
+    const baseTokens = Math.ceil((text.length + translation.slice(0, 18000).length + VOCABULARY_PROMPT.length + 2400) / 2);
+    const prefixTokens = Math.ceil((prefix?.input.reduce((size, item) => size + item.content.length, 0) ?? 0) / 2);
+    const reusePrefix = prefix && (!settings.ai.tokensPerMinute || baseTokens + prefixTokens <= settings.ai.tokensPerMinute);
+    return tasks.request({ key: `vocabulary:${key}`, serviceKey: `ai:${normalizeAiBaseUrl(settings.ai.baseUrl)}:${settings.ai.model}`, priority: scheduling?.priority() ?? 'prefetch', signal, quota: settings.ai, estimatedTokens: baseTokens + (reusePrefix ? prefixTokens : 0) }, async requestSignal => {
     const reused = cachedResult();
     if (reused !== undefined) return reused;
     const response = await requestVocabularyText(`${normalizeAiBaseUrl(settings.ai.baseUrl)}/responses`, requestSignal, {
-      model: settings.ai.model, store: false, stream: true, reasoning: { effort: settings.ai.reasoningEffort ?? 'low' }, ...(settings.ai.fastMode ? { service_tier: 'priority' } : {}), max_output_tokens: 2400, prompt_cache_key: prefix?.cacheKey ?? `forum-translater:${VOCABULARY_PROMPT_VERSION}`,
+      model: settings.ai.model, store: false, stream: true, reasoning: { effort: settings.ai.reasoningEffort ?? 'low' }, ...(settings.ai.fastMode ? { service_tier: 'priority' } : {}), max_output_tokens: 2400, prompt_cache_key: reusePrefix ? prefix.cacheKey : `forum-translater:${VOCABULARY_PROMPT_VERSION}`,
       input: [
-        ...(prefix?.input ?? []),
+        ...(reusePrefix ? prefix.input : []),
         { role: 'system', content: VOCABULARY_PROMPT },
         { role: 'user', content: JSON.stringify({ original: text, translation: translation.slice(0, 18000) }) },
       ],

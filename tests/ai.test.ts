@@ -139,13 +139,13 @@ it('rejects truncated streams, mismatched sections, HTTP failures and aborts its
   let options: GmRequestOptions | undefined; const abort = vi.fn();
   vi.stubGlobal('GM_xmlhttpRequest', (value: GmRequestOptions) => { options = value; return { abort }; });
   for (const [status, responseText] of [
-    [200, event({ type: 'response.output_text.delta', delta: '{"section_0":"你好"}' })],
+    [200, event({ type: 'response.output_text.delta', delta: '{"section_0":"你好' })],
     [200, event({ type: 'response.output_text.delta', delta: '{"wrong":"你好"}' }) + event({ type: 'response.completed' })],
     [200, JSON.stringify({ status: 'incomplete', output: [{ type: 'message', content: [{ type: 'output_text', text: '{"section_0":"你好"}' }] }] })],
     [401, 'sensitive response body'],
   ] as const) {
     const promise = translateAi('Hello', ai, new AbortController().signal);
-    const assertion = expect(promise).rejects.toThrow(status === 401 ? /HTTP 401/ : /未完整结束|不匹配|未完成/);
+    const assertion = expect(promise).rejects.toThrow(status === 401 ? /HTTP 401/ : /未完整结束|无法解析|不匹配|未完成/);
     options?.onload?.({ status, responseText }); await assertion;
   }
   const controller = new AbortController(); const promise = translateAi('Hello', ai, controller.signal);
@@ -173,11 +173,26 @@ it('isolates models and prompts in cache without persisting credentials in cache
 });
 
 it('returns a validated streamed translation before connection close and frees transport', async () => {
+  vi.useFakeTimers();
   let options: GmRequestOptions | undefined; const abort = vi.fn();
   vi.stubGlobal('GM_xmlhttpRequest', (value: GmRequestOptions) => { options = value; return { abort }; });
   const promise = translateAi('Hello ⟦0⟧', ai, new AbortController().signal);
   options?.onprogress?.({ status: 200, responseText: event({ type: 'response.output_text.delta', delta: '{"section_0":"你好 ⟦0⟧"}' }) });
+  await vi.advanceTimersByTimeAsync(300);
   expect(await promise).toBe('你好 ⟦0⟧'); expect(abort).toHaveBeenCalledOnce();
+});
+it('delivers complete sections while still observing a subsequent incomplete event', async () => {
+  let options: GmRequestOptions | undefined;
+  const abort = vi.fn(); const partial = vi.fn();
+  vi.stubGlobal('GM_xmlhttpRequest', (value: GmRequestOptions) => { options = value; return { abort }; });
+  const promise = translateAiBatch([{ text: 'First paragraph' }], ai, new AbortController().signal, partial);
+  const rejected = expect(promise).rejects.toThrow('AI 响应失败');
+  const delta = event({ type: 'response.output_text.delta', delta: '{"section_0":"第一段"}' });
+  options?.onprogress?.({ status: 200, responseText: delta });
+  expect(partial).toHaveBeenCalledWith(0, '第一段', true);
+  expect(abort).not.toHaveBeenCalled();
+  options?.onprogress?.({ status: 200, responseText: delta + event({ type: 'response.incomplete' }) });
+  await rejected;
 });
 it('does not accept early JSON with missing protected markers', async () => {
   let options: GmRequestOptions | undefined; const abort = vi.fn();
@@ -226,6 +241,8 @@ it('measures the first visible translation instead of JSON syntax or an incomple
   await vi.advanceTimersByTimeAsync(300); push('0⟧你');
   expect(partial).toHaveBeenCalledExactlyOnceWith('   ⟦0⟧你');
   await vi.advanceTimersByTimeAsync(300); push('"}');
+  responseText += event({ type: 'response.completed' });
+  options?.onprogress?.({ status: 200, responseText });
   await expect(promise).resolves.toBe('   ⟦0⟧你');
   expect(readTranslationMetrics().samples.at(-1)).toMatchObject({ kind: 'translation', firstContentMs: 600, durationMs: 900, success: true });
 });

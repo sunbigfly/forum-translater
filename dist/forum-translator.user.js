@@ -3,7 +3,7 @@
 // @name:en      Forum Translator
 // @description:en Translate Reddit and X paragraph by paragraph, learn advanced vocabulary, and resize media proportionally.
 // @namespace    sunbigfly/forum-translater
-// @version      0.2.14
+// @version      0.2.15
 // @description  逐段翻译 Reddit 与 X，提取六级及以上词汇，支持流式译文、单词收藏和 X 图片视频等比缩放。
 // @homepageURL  https://github.com/sunbigfly/forum-translater
 // @supportURL   https://github.com/sunbigfly/forum-translater/issues
@@ -675,6 +675,46 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
     }
   };
 
+  // src/translation/retry.ts
+  var TranslationRateLimitError = class extends Error {
+    retryAfterMs;
+    constructor(message, headers) {
+      super(message);
+      const value = /^retry-after:\s*([^\r\n]+)/im.exec(headers ?? "")?.[1]?.trim();
+      const milliseconds = value && /^\d+$/.test(value) ? Number(value) * 1e3 : value ? Date.parse(value) - Date.now() : 0;
+      this.retryAfterMs = Number.isFinite(milliseconds) && milliseconds > 0 ? milliseconds : 1e3;
+    }
+  };
+  function retryableTranslationError(error) {
+    if (!(error instanceof Error) || error.name === "AbortError") return false;
+    if (/usage_limit_reached/.test(error.message)) return false;
+    if (/HTTP\s+(?:401|403|400|404|422)\b/.test(error.message) || /配置|API Key|启动失败/.test(error.message)) return false;
+    return /网络|超时|超过 60 秒|流读取|响应|格式|占位符|标记|译文段落不匹配|HTTP\s+(?:408|429|5\d\d)\b/.test(error.message);
+  }
+  async function withTranslationRetry(operation, signal) {
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      try {
+        return await operation();
+      } catch (error) {
+        if (attempt >= 2 || signal.aborted || !retryableTranslationError(error)) throw error;
+        await new Promise((resolve, reject) => {
+          const abort = () => {
+            clearTimeout(timer);
+            reject(new DOMException("已取消", "AbortError"));
+          };
+          const backoff = Math.max((attempt + 1) * 1e3, error instanceof TranslationRateLimitError ? error.retryAfterMs : 0);
+          const timer = setTimeout(() => {
+            signal.removeEventListener("abort", abort);
+            resolve();
+          }, backoff);
+          signal.addEventListener("abort", abort, { once: true });
+          if (signal.aborted) abort();
+        });
+      }
+    }
+  }
+
   // src/translation/translation-text.ts
   var TRANSLATION_PROTECT_SELECTOR = "a,pre,code,kbd,samp,script,style,textarea,button,input,select,img,svg,video,audio,iframe";
   var PROTECTED_TEXT_PATTERN = /(?:https?:\/\/|www\.)[^\s<>]+|@[\p{L}\p{N}_][\p{L}\p{N}_.-]{0,63}/giu;
@@ -770,11 +810,21 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
       text: translationTextPlan(target).text
     })));
   }
-  function translationLoadingPlaceholder(document2) {
+  function placeholderLines(plan) {
+    const text2 = plan.text.replace(/⟦\d+⟧/g, "");
+    return Math.min(3, Math.max(1, Math.ceil(text2.length / 85), text2.split("\n").length));
+  }
+  function translationLoadingPlaceholder(document2, plan) {
     const placeholder = document2.createElement("span");
     placeholder.className = "hnr-translation-placeholder";
     placeholder.setAttribute("role", "status");
     placeholder.setAttribute("aria-label", "正在加载译文");
+    const lines = placeholderLines(plan);
+    for (let index = 0; index < lines; index++) {
+      const line = document2.createElement("span");
+      line.setAttribute("aria-hidden", "true");
+      placeholder.append(line);
+    }
     return placeholder;
   }
   function translationFailurePlaceholder(document2) {
@@ -784,12 +834,28 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
     failure.textContent = "该段译文暂时未返回";
     return failure;
   }
-  function applyTranslationVisualState(target, index, visualState) {
+  function applyTranslationVisualState(target, plan, visualState) {
+    const { index } = plan;
+    target.classList.remove("hnr-translation-section", "is-loading", "is-streaming", "is-failed");
     if (!visualState?.pending.has(index)) return;
     target.classList.add("hnr-translation-section");
-    if (visualState.failed.has(index)) target.classList.add("is-failed");
-    else if (visualState.streaming.has(index)) target.classList.add("is-streaming");
-    else target.classList.add("is-loading");
+    if (visualState.failed.has(index)) {
+      target.classList.add("is-failed");
+      target.removeAttribute("data-ft-translation-lines");
+    } else if (visualState.streaming.has(index)) target.classList.add("is-streaming");
+    else {
+      target.classList.add("is-loading");
+      if (target.firstElementChild?.classList.contains("hnr-translation-placeholder")) {
+        target.setAttribute("data-ft-translation-lines", String(placeholderLines(plan)));
+      }
+    }
+  }
+  function showTranslationResult(target, fragment) {
+    const hadPlaceholder = target.firstElementChild?.classList.contains("hnr-translation-placeholder");
+    const animate = hadPlaceholder && target.isConnected && !target.closest('[aria-hidden="true"],[hidden]') && typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: no-preference)").matches && typeof target.animate === "function";
+    const opacity = animate ? Number(getComputedStyle(target).opacity || 1) : 1;
+    target.replaceChildren(fragment);
+    if (animate) target.animate([{ opacity: opacity * 0.7 }, { opacity }], { duration: 140, easing: "ease-out" });
   }
   var TranslationSectionsRenderer = class {
     sections;
@@ -811,11 +877,10 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
         if (section.stamp === stamp) continue;
         const fragment = translation === void 0 ? null : renderTranslationText(source, translation, state.streaming.has(plan.index));
         if (translation !== void 0 && !fragment) continue;
-        if (fragment) target.replaceChildren(fragment);
-        else if (state.pending.has(plan.index)) target.replaceChildren(state.failed.has(plan.index) ? translationFailurePlaceholder(source.ownerDocument) : translationLoadingPlaceholder(source.ownerDocument));
+        if (fragment) showTranslationResult(target, fragment);
+        else if (state.pending.has(plan.index)) target.replaceChildren(state.failed.has(plan.index) ? translationFailurePlaceholder(source.ownerDocument) : translationLoadingPlaceholder(source.ownerDocument, plan));
         else target.replaceChildren(...source.cloneNode(true).childNodes);
-        target.classList.remove("hnr-translation-section", "is-loading", "is-streaming", "is-failed");
-        applyTranslationVisualState(target, plan.index, state);
+        applyTranslationVisualState(target, plan, state);
         section.stamp = stamp;
       }
     }
@@ -1124,6 +1189,7 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
       let settled = false;
+      let trailingTimer;
       let handle;
       const metric = measureRequest("translation", { sections: sections.length, model: ai.model, effort: ai.reasoningEffort ?? "low", fast: ai.fastMode === true });
       markContent = () => metric.content();
@@ -1136,6 +1202,7 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
         if (settled) return;
         settled = true;
         clearTimeout(watchdog);
+        clearTimeout(trailingTimer);
         signal.removeEventListener("abort", abort);
         action2();
         metric.finish(false);
@@ -1186,7 +1253,9 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
       const taskInstruction = `${combined ? COMBINED_TRANSLATION_PROMPT : TRANSLATION_PROMPT}${ai.prompt ? `
 用户补充偏好（仍须遵守以上内容边界和输出格式）：${ai.prompt}` : ""}`;
       const input = [...sharedInput, { role: "system", content: taskInstruction }];
-      for (const section of sections) section.onRequestPrefix?.({ cacheKey, input: sharedInput });
+      if (new Set(sections.map((section) => section.group)).size === 1) {
+        for (const section of sections) section.onRequestPrefix?.({ cacheKey, input: sharedInput });
+      }
       const options = {
         responseType: "stream",
         onloadstart: (response) => {
@@ -1205,9 +1274,9 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
           try {
             const raw = stream.push(response.responseText);
             if (stream.done) {
-              const values2 = decodeValues(raw);
+              const values = decodeValues(raw);
               metric.finish(true);
-              finish(() => resolve(values2));
+              finish(() => resolve(values));
               handle?.abort();
               return;
             }
@@ -1234,16 +1303,21 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
             }
             const ending = raw.trimEnd();
             if (!ending.endsWith("}") && !ending.endsWith("```")) return;
-            let values;
             try {
-              values = decodeValues(raw);
+              decodeValues(raw);
             } catch {
               return;
             }
-            stream.push(response.responseText, true);
-            metric.finish(true);
-            finish(() => resolve(values));
-            handle?.abort();
+            trailingTimer ??= setTimeout(() => {
+              try {
+                const values = decodeValues(stream.content);
+                metric.finish(true);
+                finish(() => resolve(values));
+              } catch {
+                finish(() => reject(new Error("AI 流式响应未完整结束")));
+              }
+              handle?.abort();
+            }, 300);
           } catch (error) {
             preserveCompletedTranslations(stream.content);
             finish(() => reject(error instanceof Error && !(error instanceof SyntaxError) ? error : new Error("AI 流式 JSON 无法解析")));
@@ -1265,6 +1339,10 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
               }
             } catch {
             }
+            if (response.status === 429) {
+              reject(new TranslationRateLimitError("AI 翻译 HTTP 429", response.responseHeaders));
+              return;
+            }
             if (response.status < 200 || response.status >= 300) {
               reject(new Error(`AI 翻译 HTTP ${response.status}`));
               return;
@@ -1272,7 +1350,6 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
             try {
               const isStream = /^\s*(?:event:|data:|:)/.test(response.responseText);
               const raw = isStream ? stream.push(response.responseText, true) : decodeResponse(response.responseText);
-              if (isStream && !stream.done) throw new Error("AI 响应未完整结束");
               if (!isStream) metric.usage(JSON.parse(response.responseText).usage);
               const values = decodeValues(raw);
               metric.content();
@@ -1388,6 +1465,10 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
       };
       const complete = (response) => {
         if (settled) return;
+        if (response.status === 429) {
+          finish(new TranslationRateLimitError("词汇服务 HTTP 429", response.responseHeaders));
+          return;
+        }
         if (response.status < 200 || response.status >= 300) {
           finish(new Error(`词汇服务 HTTP ${response.status}`));
           return;
@@ -1470,36 +1551,6 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
 word：original中的原词形；ipa：该词形的美式音标；meaning：当前语境的简短中文词义；level：六级词填"CET6"，更高难度词填"CET6+"，不添加任何中文说明；translatedTerm：translation非空时原样摘录对应的最短中文词语，无可靠对应用空字符串；translation为空时给出当前语境最可能的中文对应词，客户端只在后续译文中精确匹配时高亮。
 memoryExample：含word的典型易记英文例句，最好6–12词，以简单词和日常场景体现当前词义与搭配，不抄原文；memoryMeaning：例句的自然中文翻译；memoryTerm：从memoryMeaning原样摘录word对应的最短连续中文词语，无可靠对应用空字符串。例如unbeaten译成“无可匹敌的纪录”时，取“无可匹敌”。
 有指定译文时中文对应词只能来自该译文，不能以词典释义替代。不要输出example字段，由客户端摘录原文。不要输出Markdown、前言或分析。`;
-
-  // src/translation/retry.ts
-  function retryableTranslationError(error) {
-    if (!(error instanceof Error) || error.name === "AbortError") return false;
-    if (/usage_limit_reached/.test(error.message)) return false;
-    if (/HTTP\s+(?:401|403|400|404|422)\b/.test(error.message) || /配置|API Key|启动失败/.test(error.message)) return false;
-    return /网络|超时|超过 60 秒|流读取|响应|格式|占位符|标记|HTTP\s+(?:408|429|5\d\d)\b/.test(error.message);
-  }
-  async function withTranslationRetry(operation, signal) {
-    for (let attempt = 0; ; attempt++) {
-      signal.throwIfAborted();
-      try {
-        return await operation();
-      } catch (error) {
-        if (attempt >= 2 || signal.aborted || !retryableTranslationError(error)) throw error;
-        await new Promise((resolve, reject) => {
-          const abort = () => {
-            clearTimeout(timer);
-            reject(new DOMException("已取消", "AbortError"));
-          };
-          const timer = setTimeout(() => {
-            signal.removeEventListener("abort", abort);
-            resolve();
-          }, (attempt + 1) * 1e3);
-          signal.addEventListener("abort", abort, { once: true });
-          if (signal.aborted) abort();
-        });
-      }
-    }
-  }
 
   // src/vocabulary.ts
   var BOOK = "ft:wordbook:v1";
@@ -1607,7 +1658,10 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     const result = await withTranslationRetry(async () => {
       const reused = cachedResult();
       if (reused !== void 0) return reused;
-      return tasks.request({ key: `vocabulary:${key}`, serviceKey: `ai:${normalizeAiBaseUrl(settings.ai.baseUrl)}:${settings.ai.model}`, priority: scheduling?.priority() ?? "prefetch", signal, quota: settings.ai, estimatedTokens: Math.ceil((text2.length + translation.slice(0, 18e3).length + VOCABULARY_PROMPT.length) * 1.5) }, async (requestSignal) => {
+      const baseTokens = Math.ceil((text2.length + translation.slice(0, 18e3).length + VOCABULARY_PROMPT.length + 2400) / 2);
+      const prefixTokens = Math.ceil((prefix?.input.reduce((size, item) => size + item.content.length, 0) ?? 0) / 2);
+      const reusePrefix = prefix && (!settings.ai.tokensPerMinute || baseTokens + prefixTokens <= settings.ai.tokensPerMinute);
+      return tasks.request({ key: `vocabulary:${key}`, serviceKey: `ai:${normalizeAiBaseUrl(settings.ai.baseUrl)}:${settings.ai.model}`, priority: scheduling?.priority() ?? "prefetch", signal, quota: settings.ai, estimatedTokens: baseTokens + (reusePrefix ? prefixTokens : 0) }, async (requestSignal) => {
         const reused2 = cachedResult();
         if (reused2 !== void 0) return reused2;
         const response = await requestVocabularyText(`${normalizeAiBaseUrl(settings.ai.baseUrl)}/responses`, requestSignal, {
@@ -1617,9 +1671,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           reasoning: { effort: settings.ai.reasoningEffort ?? "low" },
           ...settings.ai.fastMode ? { service_tier: "priority" } : {},
           max_output_tokens: 2400,
-          prompt_cache_key: prefix?.cacheKey ?? `forum-translater:${VOCABULARY_PROMPT_VERSION}`,
+          prompt_cache_key: reusePrefix ? prefix.cacheKey : `forum-translater:${VOCABULARY_PROMPT_VERSION}`,
           input: [
-            ...prefix?.input ?? [],
+            ...reusePrefix ? prefix.input : [],
             { role: "system", content: VOCABULARY_PROMPT },
             { role: "user", content: JSON.stringify({ original: text2, translation: translation.slice(0, 18e3) }) }
           ]
@@ -2614,7 +2668,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     shadow.append(section);
     const controller = new AbortController();
     let queuedKey;
-    const observed = targets?.original ?? anchor;
+    let observed = targets?.original ?? anchor;
     const rect = observed.getBoundingClientRect();
     let visible = !document.hidden && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight;
     const visibility = typeof IntersectionObserver === "undefined" ? void 0 : new IntersectionObserver((entries) => {
@@ -2814,7 +2868,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       }
     };
     void Promise.resolve().then(load);
-    return () => {
+    const destroy = () => {
       controller.abort();
       service.worker.release(highlightOwner);
       service.worker.release(paintOwner);
@@ -2825,6 +2879,15 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       stopWordSpeech(shadow);
       host.remove();
     };
+    return Object.assign(destroy, { move(nextAnchor, original2) {
+      if (nextAnchor.nextElementSibling !== host) nextAnchor.after(host);
+      if (!targets || observed === original2) return;
+      visibility?.unobserve(observed);
+      observed = original2;
+      visibility?.observe(observed);
+      targets.original = original2;
+      refreshHighlights();
+    } });
   }
   function renderWordbook(root) {
     return mountWordbook(root, soundButton);
@@ -3298,26 +3361,33 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.delay = delay;
     }
     #records = /* @__PURE__ */ new Map();
+    #cooldowns = /* @__PURE__ */ new Map();
     tryAcquire(serviceKey, quota, estimatedTokens, priority) {
       const rpm = Math.max(0, Math.floor(quota?.requestsPerMinute ?? 0));
       const tpm = Math.max(0, Math.floor(quota?.tokensPerMinute ?? 0));
-      if (rpm === 0 && tpm === 0) return 0;
       const now = this.now();
+      const cooldown = this.#cooldowns.get(serviceKey) ?? 0;
+      if (cooldown > now) return cooldown - now;
+      if (cooldown) this.#cooldowns.delete(serviceKey);
+      if (rpm === 0 && tpm === 0) return 0;
       const records = (this.#records.get(serviceKey) ?? []).filter((record3) => now - record3.startedAt < 6e4);
       this.#records.set(serviceKey, records);
       const requestLimit = rpm === 0 ? Number.POSITIVE_INFINITY : priority === "prefetch" ? Math.max(1, rpm - 1) : rpm;
-      const tokenLimit = tpm === 0 ? Number.POSITIVE_INFINITY : priority === "prefetch" ? Math.max(1, Math.floor(tpm * 0.8)) : tpm;
-      const tokenCost = Math.max(1, Math.min(estimatedTokens, tokenLimit));
+      const tokenLimit = tpm === 0 ? Number.POSITIVE_INFINITY : priority === "prefetch" ? Math.max(estimatedTokens, Math.floor(tpm * 0.8)) : tpm;
       const usedTokens = records.reduce((sum, record3) => sum + record3.tokens, 0);
-      if (records.length < requestLimit && usedTokens + tokenCost <= tokenLimit) {
-        records.push({ startedAt: now, tokens: tokenCost });
+      if (records.length < requestLimit && usedTokens + estimatedTokens <= tokenLimit) {
+        records.push({ startedAt: now, tokens: estimatedTokens });
         return 0;
       }
       const next = records.length > 0 ? Math.min(...records.map((record3) => record3.startedAt + 6e4)) : now + 6e4;
       return Math.max(50, next - now + 1);
     }
+    defer(serviceKey, milliseconds) {
+      this.#cooldowns.set(serviceKey, Math.max(this.#cooldowns.get(serviceKey) ?? 0, this.now() + milliseconds));
+    }
     clear() {
       this.#records.clear();
+      this.#cooldowns.clear();
     }
   };
   var TranslationTaskManager = class {
@@ -3368,6 +3438,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         this.#promoteEntry(existing, options.priority);
         return this.#subscribe(existing, options.signal);
       }
+      const estimatedTokens = Math.max(1, options.estimatedTokens ?? 1);
+      const tokenLimit = options.quota?.tokensPerMinute ?? 0;
+      if (tokenLimit > 0 && estimatedTokens > tokenLimit) return Promise.reject(new Error(`预计需要 ${estimatedTokens} Token，超过每分钟上限 ${tokenLimit}`));
       let resolve;
       let reject;
       const promise = new Promise((resolvePromise, rejectPromise) => {
@@ -3378,7 +3451,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         key,
         serviceKey: options.serviceKey.trim(),
         quota: options.quota,
-        estimatedTokens: Math.max(1, options.estimatedTokens ?? 1),
+        estimatedTokens,
         priority: options.priority,
         sequence: this.#sequence,
         queued: measureRequest("queue", { priority: options.priority, category: key.startsWith("vocabulary:") ? "vocabulary" : "translation" }),
@@ -3408,10 +3481,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     snapshot() {
       return Object.freeze({ active: this.#activeCount, queued: this.#queue.length });
     }
-    foregroundKeys = /* @__PURE__ */ new Set();
+    foregroundOrder = /* @__PURE__ */ new Map();
     setForeground(keys) {
-      this.foregroundKeys = new Set(keys);
-      this.#sortQueue();
+      this.foregroundOrder = new Map([...keys].map((key, index) => [key, index]));
     }
     deprioritize(key) {
       const entry = this.#entries.get(key);
@@ -3479,7 +3551,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       queueMicrotask(() => this.#drain());
     }
     #sortQueue() {
-      this.#queue.sort((left, right) => Number(right.priority === "interactive") - Number(left.priority === "interactive") || Number(this.foregroundKeys.has(right.key)) - Number(this.foregroundKeys.has(left.key)) || PRIORITY_ORDER[left.priority] - PRIORITY_ORDER[right.priority] || left.sequence - right.sequence);
+      this.#queue.sort((left, right) => PRIORITY_ORDER[left.priority] - PRIORITY_ORDER[right.priority] || (this.foregroundOrder.get(left.key) ?? Number.MAX_SAFE_INTEGER) - (this.foregroundOrder.get(right.key) ?? Number.MAX_SAFE_INTEGER) || left.sequence - right.sequence);
     }
     #drain() {
       this.#wake?.abort();
@@ -3487,13 +3559,16 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       while (!this.#destroyed && this.#activeCount < this.#maxConcurrent) {
         this.#sortQueue();
         let wait = Infinity;
+        const blockedServices = /* @__PURE__ */ new Set();
         const nextIndex = this.#queue.findIndex((entry2) => {
           if (this.#preparing > 0 && entry2.key.startsWith("vocabulary:")) return false;
           if (entry2.priority === "prefetch" && entry2.key.startsWith("vocabulary:") && [...this.#entries.values()].some((active) => active.started && !active.settled && active.countedAsPrefetch && active.key.startsWith("vocabulary:"))) return false;
           if (entry2.key.startsWith("vocabulary:") && this.#activeVocabularyCount >= this.#maxVocabularyConcurrent) return false;
           if (entry2.priority === "prefetch" && (this.#preparing > 0 || this.#activePrefetchCount >= this.#maxPrefetchConcurrent)) return false;
+          if (blockedServices.has(entry2.serviceKey)) return false;
           const delay = this.#quota.tryAcquire(entry2.serviceKey, entry2.quota, entry2.estimatedTokens, entry2.priority);
           if (!delay) return true;
+          blockedServices.add(entry2.serviceKey);
           wait = Math.min(wait, delay);
           return false;
         });
@@ -3527,6 +3602,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         const value = await Promise.race([operation, aborted]);
         this.#settle(entry, true, value);
       } catch (error) {
+        if (error instanceof TranslationRateLimitError) this.#quota.defer(entry.serviceKey, error.retryAfterMs);
         this.#settle(entry, false, error);
       } finally {
         this.#activeCount = Math.max(0, this.#activeCount - 1);
@@ -3547,7 +3623,12 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   };
 
   // src/translation/ai-batcher.ts
-  var rank = { interactive: -2, "visible-batch": -1, visible: 1, prefetch: 2 };
+  var rank = { interactive: 0, "visible-batch": 1, visible: 1, prefetch: 2 };
+  function estimateTokens(sections, ai) {
+    const input = aiEntries(sections);
+    const output = sections.reduce((size, section) => size + section.text.length, 0);
+    return Math.ceil((input.length + ai.prompt.length + 900 + output) / 2);
+  }
   var AiBatcher = class {
     constructor(ai, tasks) {
       this.ai = ai;
@@ -3558,11 +3639,30 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     timer;
     sequence = 0;
     destroyed = false;
-    foregroundKeys = /* @__PURE__ */ new Set();
+    viewport = /* @__PURE__ */ new Map();
+    firstViewportOwner;
+    firstViewportBatchSent = false;
+    waitedForFirstViewportOwner = false;
     resumePrefetch;
-    setForeground(keys) {
-      this.foregroundKeys = new Set(keys);
-      this.tasks.setForeground([...this.foregroundKeys, ...[...this.active].filter((job) => this.foregroundKeys.has(job.key) && job.batch).map((job) => job.batch?.key ?? "")]);
+    setViewport(owners, nearby = []) {
+      if (owners[0] !== this.firstViewportOwner) {
+        this.firstViewportBatchSent = false;
+        this.waitedForFirstViewportOwner = false;
+      }
+      this.firstViewportOwner = owners[0];
+      this.viewport = new Map([...owners, ...nearby].map((owner, index) => [owner, index]));
+      this.orderQueuedBatches();
+    }
+    viewportIndex(job) {
+      return this.viewport.get(job.group ?? "") ?? Number.MAX_SAFE_INTEGER;
+    }
+    orderQueuedBatches() {
+      const visible = [...this.active].filter((job) => job.batch && !job.cancelled && !job.delivered && this.viewport.has(job.group ?? ""));
+      visible.sort((a2, b) => this.viewportIndex(a2) - this.viewportIndex(b) || (a2.context?.index ?? 0) - (b.context?.index ?? 0));
+      this.tasks.setForeground(new Set(visible.flatMap((job) => job.batch ? [job.batch.key] : [])));
+    }
+    hasRunningForeground(key) {
+      return [...this.active].some((job) => job.key === key && job.batch?.running && job.priority !== "prefetch");
     }
     hasPendingVocabulary(key) {
       return [...this.active].some((job) => job.key === key && !job.cancelled && !!job.onVocabulary);
@@ -3596,7 +3696,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           reject(new DOMException("已取消", "AbortError"));
           return;
         }
-        const job = { ...section, key, priority, signal, partial, resolve, reject, cleanup: () => signal.removeEventListener("abort", abort), cancelled: false, delivered: false };
+        const job = { ...section, key, priority, partial, resolve, reject, cleanup: () => signal.removeEventListener("abort", abort), cancelled: false, delivered: false };
         const abort = () => {
           job.cancelled = true;
           job.cleanup();
@@ -3607,65 +3707,84 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         signal.addEventListener("abort", abort, { once: true });
         this.active.add(job);
         this.pending.push(job);
-        this.resumePrefetch ??= this.tasks.holdPrefetch();
+        if (priority !== "prefetch") this.resumePrefetch ??= this.tasks.holdPrefetch();
         this.timer ??= setTimeout(() => this.flush(), 25);
       });
     }
     flush() {
       this.timer = void 0;
+      this.pending = this.pending.filter((job) => !job.cancelled);
+      if (this.firstViewportOwner && !this.firstViewportBatchSent && !this.waitedForFirstViewportOwner && this.pending.some((job) => job.priority === "visible-batch") && !this.pending.some((job) => job.priority === "interactive" || job.group === this.firstViewportOwner)) {
+        this.waitedForFirstViewportOwner = true;
+        this.timer = setTimeout(() => this.flush(), 10);
+        return;
+      }
       this.resumePrefetch?.();
       this.resumePrefetch = void 0;
-      this.pending = this.pending.filter((job) => !job.cancelled);
-      this.pending.sort((a2, b) => Number(b.priority === "interactive") - Number(a2.priority === "interactive") || Number(this.foregroundKeys.has(b.key)) - Number(this.foregroundKeys.has(a2.key)) || rank[a2.priority] - rank[b.priority]);
-      const heads = /* @__PURE__ */ new Map();
+      const discoveryOrder = /* @__PURE__ */ new Map();
       for (const job of this.pending) {
-        if (job.group === void 0 || job.priority !== "visible-batch" && job.priority !== "interactive") continue;
-        const existing = heads.get(job.group);
-        if (!existing || (job.context?.index ?? 0) < (existing.context?.index ?? 0)) heads.set(job.group, job);
+        if (!discoveryOrder.has(job.group)) discoveryOrder.set(job.group, discoveryOrder.size);
       }
-      const headJobs = new Set(heads.values());
-      while (this.pending.length) {
-        const jobs = [];
-        const firstHead = this.pending.find((job) => headJobs.has(job));
-        const first = firstHead ?? this.pending[0];
-        const foregroundBatch = first !== void 0 && this.foregroundKeys.has(first.key);
-        const groups = /* @__PURE__ */ new Map();
-        for (const job of this.pending) if (firstHead ? job.key === firstHead.key : job.priority === first?.priority && (!foregroundBatch || this.foregroundKeys.has(job.key))) {
-          const group = groups.get(job.group) ?? [];
-          group.push(job);
-          groups.set(job.group, group);
-        }
-        const candidates = [...groups.values()].flatMap((group) => group.sort((a2, b) => (a2.context?.index ?? 0) - (b.context?.index ?? 0)));
-        for (const next of candidates) {
-          if (jobs.length >= 16 || jobs.length && aiEntries([...jobs, next]).length > 24e3) break;
-          this.pending.splice(this.pending.indexOf(next), 1);
-          headJobs.delete(next);
+      this.pending.sort((a2, b) => rank[a2.priority] - rank[b.priority] || this.viewportIndex(a2) - this.viewportIndex(b) || (discoveryOrder.get(a2.group) ?? 0) - (discoveryOrder.get(b.group) ?? 0) || (a2.context?.index ?? 0) - (b.context?.index ?? 0));
+      const first = this.pending[0];
+      const lead = this.firstViewportOwner ?? first?.group;
+      let fast = first?.group !== void 0 && first.priority !== "prefetch" && (first.priority === "interactive" || !this.firstViewportBatchSent && first.group === lead);
+      let offset = 0;
+      while (offset < this.pending.length) {
+        const head = this.pending[offset];
+        const jobs = [head];
+        const sections = [head];
+        const keys = /* @__PURE__ */ new Set([head.key]);
+        const background = head.priority === "prefetch";
+        const tokenBudget = Math.min(this.ai.tokensPerMinute || Infinity, background ? 12e3 : 6e3);
+        const maxSections = fast ? 1 : background ? 16 : 4;
+        offset++;
+        while (offset < this.pending.length) {
+          const next = this.pending[offset];
+          if (next.priority !== head.priority) break;
+          if (!keys.has(next.key)) {
+            if (sections.length >= maxSections || estimateTokens([...sections, next], this.ai) > tokenBudget) break;
+            sections.push(next);
+            keys.add(next.key);
+          }
           jobs.push(next);
+          offset++;
         }
-        const batch = { key: `ai-batch:${++this.sequence}`, controller: new AbortController(), jobs, attempt: 0 };
+        if (!background && jobs.some((job) => job.group === lead)) this.firstViewportBatchSent = true;
+        fast = false;
+        const batch = { key: `ai-batch:${++this.sequence}`, controller: new AbortController(), jobs, attempt: 0, running: false };
         for (const job of jobs) job.batch = batch;
-        const unique = [...new Map(jobs.map((job) => [job.key, job])).values()];
         void withTranslationRetry(async () => {
           batch.attempt++;
-          const remaining = unique.filter((item) => jobs.some((job) => job.key === item.key && !job.cancelled && !job.delivered));
-          if (!remaining.length) return;
-          const deliver = (index, text2, complete) => {
-            const key = remaining[index]?.key;
-            for (const job of jobs) if (job.key === key && !job.cancelled && !job.delivered) {
-              job.partial(text2);
-              if (complete) {
-                job.delivered = true;
-                job.resolve(text2);
+          const unresolved = () => jobs.filter((job) => !job.cancelled && !job.delivered);
+          const unique = (items) => [...new Map(items.map((job) => [job.key, job])).values()];
+          const waiting = unresolved();
+          if (!waiting.length) return;
+          const priority = waiting.reduce((best, job) => rank[job.priority] < rank[best] ? job.priority : best, waiting[0].priority);
+          const request = this.tasks.request({ key: batch.key, serviceKey: `ai:${normalizeAiBaseUrl(this.ai.baseUrl)}:${this.ai.model}`, priority, signal: batch.controller.signal, quota: this.ai, estimatedTokens: estimateTokens(unique(waiting), this.ai) }, async (signal) => {
+            const remaining = unique(unresolved()).sort((a2, b) => rank[a2.priority] - rank[b.priority] || this.viewportIndex(a2) - this.viewportIndex(b));
+            if (!remaining.length) return;
+            const deliver = (index, text2, complete) => {
+              const key = remaining[index]?.key;
+              for (const job of jobs) if (job.key === key && !job.cancelled && !job.delivered) {
+                job.partial(text2);
+                if (complete) {
+                  job.delivered = true;
+                  job.resolve(text2);
+                }
               }
+            };
+            batch.running = true;
+            try {
+              const values = await translateAiBatch(remaining, this.ai, signal, deliver);
+              values.forEach((value, index) => deliver(index, value, true));
+            } finally {
+              batch.running = false;
             }
-          };
-          const characters = aiEntries(remaining).length;
-          const priority = jobs[0]?.priority ?? "prefetch";
-          const request = this.tasks.request({ key: batch.key, serviceKey: `ai:${normalizeAiBaseUrl(this.ai.baseUrl)}:${this.ai.model}`, priority, signal: batch.controller.signal, quota: this.ai, estimatedTokens: Math.ceil((characters + this.ai.prompt.length + 400) * 1.5) }, (signal) => translateAiBatch(remaining, this.ai, signal, deliver));
-          this.setForeground(this.foregroundKeys);
+          });
+          if (batch.attempt > 1) this.orderQueuedBatches();
           try {
-            const values = await request;
-            values.forEach((value, index) => deliver(index, value, true));
+            await request;
           } catch (error) {
             if (jobs.some((job) => !job.cancelled && !job.delivered)) throw error;
           }
@@ -3678,6 +3797,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           }
         });
       }
+      this.pending = [];
+      this.orderQueuedBatches();
     }
     destroy() {
       this.destroyed = true;
@@ -3788,23 +3909,32 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   };
 
   // src/translation/worker-controller.ts
-  function splitText(text2, limit = 900) {
+  function splitText(text2, limit = 900, firstLimit = limit) {
     const chunks = [];
     let chunk = "";
+    const makeRoom = (length) => {
+      const capacity = chunks.length ? limit : firstLimit;
+      if (!chunk || chunk.length + length <= capacity) return;
+      const boundary = (pattern) => {
+        const last = [...chunk.matchAll(pattern)].at(-1);
+        return last ? (last.index ?? 0) + last[0].length : 0;
+      };
+      const minimum = Math.ceil(chunk.length * 0.7);
+      const sentence = boundary(/[。！？]|[.!?]["'”’)]*(?=\s|$)/gu);
+      const space = boundary(/\s+/gu);
+      let end = sentence >= minimum ? sentence : space >= minimum ? space : chunk.length;
+      if (chunk.length - end + length > limit) end = chunk.length;
+      chunks.push(chunk.slice(0, end));
+      chunk = chunk.slice(end);
+    };
     for (const token of text2.match(/⟦\d+⟧|[^⟦]+|⟦/gu) ?? []) {
       if (/^⟦\d+⟧$/.test(token)) {
-        if (chunk.length + token.length > limit && chunk) {
-          chunks.push(chunk);
-          chunk = "";
-        }
+        makeRoom(token.length);
         chunk += token;
         continue;
       }
       for (const char of token) {
-        if (chunk.length + char.length > limit) {
-          chunks.push(chunk);
-          chunk = "";
-        }
+        makeRoom(char.length);
         chunk += char;
       }
     }
@@ -3818,8 +3948,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       super();
       this.batcher = new AiBatcher(ai, this.tasks);
     }
-    preprocess(text2, ai) {
-      return splitText(text2, ai ? 6e3 : 900);
+    preprocess(text2, ai, first = false) {
+      if (!ai) return splitText(text2);
+      return splitText(text2, 2400, first && text2.length > 2400 ? 800 : 2400);
     }
     format(source, value) {
       return validateTranslation(source, value);
@@ -3974,11 +4105,12 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     aiInflight = /* @__PURE__ */ new Map();
     vocabularyInflight = /* @__PURE__ */ new Map();
     vocabularyPrefixes = /* @__PURE__ */ new Map();
-    foregroundOwner;
+    viewportOwners = [];
     ownerSubmission = /* @__PURE__ */ new Map();
-    setForeground(owner) {
-      this.foregroundOwner = owner;
-      this.worker.batcher.setForeground(owner ? this.pendingKeys.get(owner) ?? [] : []);
+    setViewport(owners, nearby = []) {
+      this.viewportOwners = owners;
+      if (this.settings.provider === "ai") this.worker.batcher.setViewport(owners, nearby);
+      else this.tasks.setForeground(new Set(owners.flatMap((owner) => [...this.pendingKeys.get(owner) ?? []])));
     }
     partialListeners = /* @__PURE__ */ new Map();
     worker;
@@ -4045,7 +4177,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       }
     }
     async translateSection(text2, owner, priority, signal, onPartial, context, submitted) {
-      const chunks = this.worker.preprocess(text2, this.settings.provider === "ai");
+      const chunks = this.worker.preprocess(text2, this.settings.provider === "ai", (context?.index ?? 0) === 0);
       if (chunks.length > 1) {
         const values2 = Array(chunks.length);
         const partials = Array(chunks.length);
@@ -4125,7 +4257,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           this.pendingKeys.set(owner, keys);
         }
         keys.add(key);
-        if (this.foregroundOwner === owner) this.setForeground(owner);
+        if (!ai && this.viewportOwners.includes(owner)) this.setViewport(this.viewportOwners);
         const listener = (partial) => {
           if (!signal.aborted) onPartial?.(values.join("") + partial);
         };
@@ -4168,17 +4300,38 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
               }).finally(() => {
                 if (this.aiInflight.get(key)?.controller === controller) this.aiInflight.delete(key);
               });
-              inflight = { controller, promise };
+              inflight = { controller, promise, subscribers: 0 };
               this.aiInflight.set(key, inflight);
             } else {
               if (priority === "visible" || priority === "interactive") this.worker.batcher.promote(key, priority);
               if (inflight.partial !== void 0) listener(inflight.partial);
             }
             submitted?.();
+            const request = inflight;
             const translated = await new Promise((resolve, reject) => {
-              const abort = () => reject(new DOMException("已取消", "AbortError"));
+              request.subscribers++;
+              let attached = true;
+              const detach = () => {
+                if (!attached) return false;
+                attached = false;
+                request.subscribers--;
+                signal.removeEventListener("abort", abort);
+                return true;
+              };
+              const abort = () => {
+                if (!detach()) return;
+                reject(new DOMException("已取消", "AbortError"));
+                if (!request.subscribers && !this.worker.batcher.hasRunningForeground(key)) {
+                  if (this.aiInflight.get(key) === request) this.aiInflight.delete(key);
+                  request.controller.abort();
+                }
+              };
               signal.addEventListener("abort", abort, { once: true });
-              inflight.promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+              void request.promise.then((value) => {
+                if (detach()) resolve(value);
+              }, (error) => {
+                if (detach()) reject(error);
+              });
               if (signal.aborted) abort();
             });
             signal.throwIfAborted();
@@ -4249,7 +4402,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.vocabulary.clearListeners();
       this.priorities.clear();
       this.pendingKeys.clear();
-      this.foregroundOwner = void 0;
+      this.viewportOwners = [];
       this.cache.flush();
     }
     resetPending() {
@@ -4269,6 +4422,36 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   }
 
   // src/runtime.ts
+  function viewIsMounted(entry) {
+    return entry.element.isConnected && !!entry.box?.isConnected && entry.inlineBoxes.every((box) => box.isConnected);
+  }
+  function placeBox(element, box) {
+    const link2 = element.closest("a");
+    const anchor = link2 ?? element;
+    const slot = anchor.getAttribute("slot");
+    if (slot === null) box.removeAttribute("slot");
+    else box.setAttribute("slot", slot);
+    if (!link2 && element.matches("li,td,th")) element.append(box);
+    else anchor.after(box);
+  }
+  function placeInlineBox(element, box, placement) {
+    if (placement.range) {
+      const insertion = placement.range.cloneRange();
+      insertion.collapse(false);
+      for (; ; ) {
+        const node2 = insertion.startContainer;
+        const end = node2 instanceof Text ? node2.length : node2.childNodes.length;
+        if (node2 === element || insertion.startOffset !== end || !element.contains(node2)) break;
+        insertion.setStartAfter(node2);
+        insertion.collapse(true);
+      }
+      insertion.insertNode(box);
+    } else if (placement.anchor?.matches("li,td,th")) placement.anchor.append(box);
+    else placement.anchor?.after(box);
+  }
+  function learningAnchor(element, box) {
+    return element.closest("[data-ft-long-post]")?.querySelector(':scope > [data-ft-owned="long-post-toggle"]') ?? box;
+  }
   function matchTextStyle(target, source) {
     const style = getComputedStyle(source);
     for (const property of ["font-size", "font-family", "font-weight", "font-style", "line-height", "letter-spacing"]) {
@@ -4285,9 +4468,12 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         for (const change of changes) {
           const entry = this.entries.get(change.target);
           if (!entry) continue;
+          const wasNear = entry.near;
           entry.near = change.isIntersecting;
           if (entry.near) this.start(entry);
+          else if (wasNear && !entry.visible && entry.state === "loading" && this.settings.provider === "ai") this.cancel(entry);
         }
+        if (this.settings.provider === "ai") this.updateForeground();
       }, { rootMargin: `${settings.before}px 0px ${settings.after}px 0px` });
       this.visibleObserver = new IntersectionObserver((changes) => {
         for (const change of changes) {
@@ -4297,7 +4483,10 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           if (entry.visible) {
             this.service.promote(entry.owner, "visible");
             this.start(entry);
-          } else this.service.deprioritize(entry.owner);
+          } else {
+            this.service.deprioritize(entry.owner);
+            if (!entry.near && entry.state === "loading" && this.settings.provider === "ai") this.cancel(entry);
+          }
         }
         this.updateForeground();
       });
@@ -4324,12 +4513,19 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     visibleObserver;
     mutations;
     roots = /* @__PURE__ */ new Set();
+    pendingStarts = /* @__PURE__ */ new Map();
+    viewportOrder = /* @__PURE__ */ new Map();
     sequence = 0;
+    viewportScrollY = window.scrollY;
+    scrollingUp = false;
     destroyed = false;
     nativeExpansions = /* @__PURE__ */ new Map();
     nativeLongSources = /* @__PURE__ */ new WeakMap();
     nativeExpansionQueued = false;
     route = location.href;
+    observedXRoute = this.route;
+    postBackgroundRoutes = [];
+    returningFromPost = false;
     translationOnly;
     tabTitle = new TabTitle();
     feed = new FeedDeduplicator();
@@ -4338,6 +4534,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       for (const entry of this.entries.values()) for (const box of [entry.box, ...entry.inlineBoxes]) if (box) box.dataset.translationTheme = theme;
     }
     onMutations(records) {
+      this.trackPostNavigation();
       let relevant = location.href !== this.route;
       let expanded = false;
       for (const record3 of records) {
@@ -4360,6 +4557,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           this.roots.add(owner.element);
         } else if (record3.type !== "childList") this.roots.add(target);
       }
+      if (relevant && this.returningFromPost) queueMicrotask(() => this.restorePostViewsBeforePaint());
       if (expanded && !this.nativeExpansionQueued) {
         this.nativeExpansionQueued = true;
         queueMicrotask(() => {
@@ -4394,6 +4592,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       }
     };
     onRoute = () => {
+      this.trackPostNavigation();
+      if (this.returningFromPost) queueMicrotask(() => this.restorePostViewsBeforePaint());
       this.schedule();
     };
     onVisibility = () => {
@@ -4421,12 +4621,28 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.service.worker.render("reconcile", () => this.reconcile(), 16);
     }
     updateForeground() {
-      let first;
-      for (const entry of this.entries.values()) {
-        if (!entry.visible || entry.state !== "idle" && entry.state !== "loading" || isXPostBackground(entry.element) || !isReadable(entry.element, false)) continue;
-        if (!first || first.element.compareDocumentPosition(entry.element) & Node.DOCUMENT_POSITION_PRECEDING) first = entry;
+      const ai = this.settings.provider === "ai";
+      const ordered = [...this.entries.values()].filter((entry) => (entry.visible || ai && entry.near) && (entry.state === "idle" || entry.state === "loading") && !isXPostBackground(entry.element) && isReadable(entry.element, false));
+      ordered.sort((a2, b) => {
+        const position = a2.element.compareDocumentPosition(b.element);
+        if (position & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+        return position & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 0;
+      });
+      const visible = ordered.filter((entry) => entry.visible).map((entry) => entry.owner);
+      if (!ai) {
+        this.service.setViewport(visible);
+        return;
       }
-      this.service.setForeground(first?.owner);
+      const scrollY2 = window.scrollY;
+      if (scrollY2 !== this.viewportScrollY) this.scrollingUp = scrollY2 < this.viewportScrollY;
+      this.viewportScrollY = scrollY2;
+      if (this.scrollingUp) ordered.reverse();
+      const firstVisible = ordered.findIndex((entry) => entry.visible);
+      const ahead = ordered.slice(Math.max(0, firstVisible + 1)).filter((entry) => !entry.visible);
+      const behind = firstVisible >= 0 ? ordered.slice(0, firstVisible).reverse() : [];
+      const nearby = [...ahead, ...behind].map((entry) => entry.owner);
+      this.viewportOrder = new Map([...visible, ...nearby].map((owner, index) => [owner, index]));
+      this.service.setViewport(visible, nearby);
     }
     remove(entry) {
       this.detached.delete(entry);
@@ -4441,16 +4657,39 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.service.release(entry.owner);
       this.entries.delete(entry.element);
     }
+    trackPostNavigation() {
+      const route2 = location.href;
+      if (route2 === this.observedXRoute || !isXSite()) return;
+      const backgroundIndex = this.postBackgroundRoutes.indexOf(route2);
+      this.returningFromPost = backgroundIndex >= 0;
+      if (this.returningFromPost) this.postBackgroundRoutes.splice(backgroundIndex);
+      else if (isXPostPath(new URL(route2).pathname)) {
+        this.postBackgroundRoutes.push(this.observedXRoute);
+        if (this.postBackgroundRoutes.length > 20) this.postBackgroundRoutes.shift();
+      } else this.postBackgroundRoutes = [];
+      this.observedXRoute = route2;
+    }
+    restorePostViewsBeforePaint() {
+      if (this.destroyed || location.href !== this.observedXRoute || !this.returningFromPost || !this.roots.size) return;
+      for (const entry of this.entries.values()) {
+        if (entry.route === this.observedXRoute && entry.state === "done" && entry.restoreView && !viewIsMounted(entry)) {
+          this.reconcile();
+          return;
+        }
+      }
+    }
     reconcile() {
       if (this.destroyed) return;
+      this.trackPostNavigation();
       this.longPosts.reconcile();
       this.feed.reconcile();
       if (this.route !== location.href) {
-        const nativePostNavigation = isXSite() && document.documentElement.hasAttribute("data-ft-x-post-layout") && (isXPostPath(new URL(this.route, location.href).pathname) || isXPostPath(location.pathname ?? ""));
+        const x = isXSite();
+        const nativePostNavigation = x && document.documentElement.hasAttribute("data-ft-x-post-layout") && (isXPostPath(new URL(this.route, location.href).pathname) || isXPostPath(location.pathname ?? ""));
         this.tabTitle.reset();
         this.route = location.href;
         this.translationOnly = loadTranslationOnly();
-        if (!isXSite()) {
+        if (!x) {
           for (const entry of this.entries.values()) this.remove(entry);
           this.service.resetPending();
         }
@@ -4467,13 +4706,20 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         if (isXSite() && entry.state === "done") {
           const since = this.detached.get(entry) ?? Date.now();
           this.detached.set(entry, since);
-          if (Date.now() - since < 6e4) continue;
+          if (Date.now() - since < 6e4 || this.postBackgroundRoutes.includes(entry.route) || this.returningFromPost && entry.route === this.route) continue;
         }
         this.remove(entry);
       }
       while (this.detached.size > 50) {
         const oldest = this.detached.keys().next().value;
         if (oldest) this.remove(oldest);
+      }
+      const retained = /* @__PURE__ */ new Map();
+      if (this.returningFromPost) for (const entry of this.entries.values()) {
+        if (entry.route !== this.route || !entry.identity || entry.state !== "done" || !entry.restoreView || viewIsMounted(entry)) continue;
+        const matches = retained.get(entry.identity);
+        if (matches) matches.push(entry);
+        else retained.set(entry.identity, [entry]);
       }
       for (const root of this.roots) {
         if (root instanceof Element && !root.isConnected) continue;
@@ -4482,7 +4728,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           const { kind } = candidate;
           if (!this.settings[kind]) continue;
           const known = this.entries.get(candidate.element);
-          if (known && known.sourceSignature === known.signature && known.identity === contentIdentity(candidate.element) && !/^zh(?:-|$)/i.test(candidate.element.lang) && (known.state !== "done" || known.box?.isConnected)) {
+          if (known && known.sourceSignature === known.signature && known.identity === contentIdentity(candidate.element) && !/^zh(?:-|$)/i.test(candidate.element.lang) && (known.state !== "done" || viewIsMounted(known))) {
             if (known.state !== "done") {
               if (isReadable(known.element)) this.start(known);
               else this.cancel(known);
@@ -4499,7 +4745,13 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
             if (existing) this.remove(existing);
             continue;
           }
-          if (existing && (existing.signature !== signature || existing.identity !== identity || !existing.box?.isConnected && existing.state === "done")) this.remove(existing);
+          const matches = retained.get(identity);
+          const restore = matches?.find((entry2) => entry2.kind === kind && entry2.signature === signature && (!existing || existing === entry2));
+          if (restore && (isXPostPath(location.pathname) || !element.closest('[role="dialog"]')) && restore.restoreView?.(element)) {
+            matches?.splice(matches.indexOf(restore), 1);
+            continue;
+          }
+          if (existing && (existing.signature !== signature || existing.identity !== identity || existing.state === "done" && !viewIsMounted(existing))) this.remove(existing);
           if (this.entries.has(element)) {
             const current = this.entries.get(element);
             if (current) {
@@ -4532,6 +4784,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
             signature,
             sourceSignature: signature,
             identity,
+            route: this.route,
             owner: sameContent ? existing.owner : String(++this.sequence)
           };
           if (visibleNow) {
@@ -4549,12 +4802,19 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     }
     cancel(entry) {
       this.service.worker.release(`start:${entry.owner}`);
+      this.pendingStarts.delete(entry);
+      if (!this.pendingStarts.size) this.service.worker.release("start-entries");
       entry.controller?.abort();
       entry.controller = null;
       if (entry.state === "loading") {
         entry.state = "idle";
         if (entry.completed.size && entry.box) {
-          for (const placeholder of entry.box.querySelectorAll(".hnr-translation-placeholder")) placeholder.remove();
+          for (const container of [entry.box, ...entry.inlineBoxes]) {
+            for (const placeholder of container.querySelectorAll(".hnr-translation-placeholder")) {
+              placeholder.parentElement?.removeAttribute("data-ft-translation-lines");
+              placeholder.remove();
+            }
+          }
         } else {
           entry.box?.remove();
           for (const item of entry.inlineBoxes) item.remove();
@@ -4566,7 +4826,24 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     }
     start(entry, manual = false) {
       if (this.destroyed || entry.state !== "idle" && !(manual && entry.state === "error")) return;
-      this.service.worker.render(`start:${entry.owner}`, () => this.begin(entry, manual), 0);
+      if (this.settings.provider !== "ai") {
+        this.service.worker.render(`start:${entry.owner}`, () => this.begin(entry, manual), 0);
+        return;
+      }
+      this.pendingStarts.set(entry, manual || this.pendingStarts.get(entry) === true);
+      this.scheduleStarts();
+    }
+    scheduleStarts(delay = 0) {
+      this.service.worker.render("start-entries", () => {
+        const starts = [...this.pendingStarts].sort(([a2, manualA], [b, manualB]) => Number(manualB) - Number(manualA) || Number(b.visible) - Number(a2.visible) || (this.viewportOrder.get(a2.owner) ?? Number.MAX_SAFE_INTEGER) - (this.viewportOrder.get(b.owner) ?? Number.MAX_SAFE_INTEGER));
+        const deadline = performance.now() + 8;
+        for (const [entry, manual] of starts.slice(0, 8)) {
+          this.pendingStarts.delete(entry);
+          this.begin(entry, manual);
+          if (performance.now() >= deadline) break;
+        }
+        if (this.pendingStarts.size) this.scheduleStarts(16);
+      }, delay);
     }
     begin(entry, manual = false) {
       if (this.entries.get(entry.element) !== entry) return;
@@ -4623,6 +4900,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const failed = /* @__PURE__ */ new Set();
       const failureReasons = /* @__PURE__ */ new Map();
       const streaming = /* @__PURE__ */ new Set();
+      const visualState = { pending, failed, streaming };
       const rendered = /* @__PURE__ */ new Map();
       let renderedState;
       let sectionRenderer;
@@ -4644,21 +4922,17 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       box.dataset.ftFont = entry.kind === "title" || entry.element.matches("h1,h2,h3,h4,h5,h6") ? "title" : "body";
       box.lang = "zh-CN";
       box.setAttribute("aria-label", "中文翻译");
-      const anchor = entry.element.closest("a");
-      const insertionAnchor = anchor ?? entry.element;
-      const slot = insertionAnchor.getAttribute("slot");
-      if (slot !== null) box.setAttribute("slot", slot);
-      if (!anchor && entry.element.matches("li,td,th")) entry.element.append(box);
-      else insertionAnchor.after(box);
+      placeBox(entry.element, box);
       entry.box?.remove();
       entry.box = box;
       for (const item of entry.inlineBoxes) item.remove();
       entry.inlineBoxes = [];
-      const placements = plans.map((plan) => {
-        let node2 = snapshot;
+      const locatePlacements = (source, originals, ranges) => plans.map((plan) => {
+        let node2 = source;
         for (const index of plan.path) node2 = node2?.childNodes[index];
-        return { node: node2, anchor: node2 ? origins.get(node2) : void 0, range: x?.ranges[plan.index] };
+        return { node: node2, anchor: node2 ? originals.get(node2) : void 0, range: ranges?.[plan.index] };
       });
+      const placements = locatePlacements(snapshot, origins, x?.ranges);
       const inline = this.nativeLongSources.get(entry.element) !== entry.identity && plans.length > 1 && placements.every((item) => (item.anchor || item.range) && item.node instanceof Element);
       if (inline) {
         box.hidden = true;
@@ -4671,23 +4945,56 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           matchTextStyle(part, placement.anchor ?? entry.element);
           part.dataset.translationTheme = this.settings.translationTheme;
           part.dataset.ftFont = placement.anchor?.matches("h1,h2,h3,h4,h5,h6") || box.dataset.ftFont === "title" ? "title" : "body";
-          if (placement.range) {
-            const insertion = placement.range.cloneRange();
-            insertion.collapse(false);
-            for (; ; ) {
-              const node2 = insertion.startContainer;
-              const end = node2 instanceof Text ? node2.length : node2.childNodes.length;
-              if (node2 === entry.element || insertion.startOffset !== end || !entry.element.contains(node2)) break;
-              insertion.setStartAfter(node2);
-              insertion.collapse(true);
-            }
-            insertion.insertNode(part);
-          } else if (placement.anchor?.matches("li,td,th")) placement.anchor.append(part);
-          else placement.anchor?.after(part);
+          placeInlineBox(entry.element, part, placement);
           entry.inlineBoxes.push(part);
         }
         for (const separator of x?.separators ?? []) entry.originals.hideRange(separator);
       }
+      const restoreView = (element) => {
+        if (element.tagName !== entry.element.tagName || box.classList.contains("ft-translation-only") !== this.translationOnly) return false;
+        const previous2 = entry.element;
+        const nextMore = nativeMoreButton(element);
+        if (inline && nextMore) return false;
+        entry.originals.restore();
+        let nextPlacements = [];
+        let nextSeparators = [];
+        if (inline) {
+          for (const part of entry.inlineBoxes) part.remove();
+          const next = xParagraphs(element);
+          const nextOrigins = /* @__PURE__ */ new Map();
+          nextPlacements = locatePlacements(next?.snapshot ?? sourceSnapshot(element, nextOrigins), nextOrigins, next?.ranges);
+          if (nextPlacements.some((placement) => !placement.anchor && !placement.range)) return false;
+          nextSeparators = next?.separators ?? [];
+        }
+        placeBox(element, box);
+        for (const [index, part] of entry.inlineBoxes.entries()) {
+          const placement = nextPlacements[index];
+          if (placement) placeInlineBox(element, part, placement);
+        }
+        for (const separator of nextSeparators) entry.originals.hideRange(separator);
+        if (this.translationOnly) {
+          if (inline) for (const [index, placement] of nextPlacements.entries()) {
+            if (!entry.completed.has(index)) continue;
+            if (placement.anchor) entry.originals.hide(placement.anchor);
+            else if (placement.range) entry.originals.hideRange(placement.range);
+          }
+          else if (!element.contains(nextMore)) entry.originals.hide(element);
+        }
+        if (previous2 !== element) {
+          this.nearObserver.unobserve(previous2);
+          this.visibleObserver.unobserve(previous2);
+          this.entries.delete(previous2);
+          this.nearObserver.observe(element);
+          this.visibleObserver.observe(element);
+          this.entries.set(element, entry);
+          if (this.nativeLongSources.get(previous2) === entry.identity || nextMore) this.nativeLongSources.set(element, entry.identity);
+        }
+        entry.element = element;
+        entry.sourceSignature = entry.signature;
+        this.detached.delete(entry);
+        entry.learning?.move(learningAnchor(element, box), element);
+        return true;
+      };
       const current = () => !controller.signal.aborted && !this.destroyed && (this.route === location.href || isXPostBackground(entry.element) || isXPostBackgroundRoute(entry.element)) && entry.element.isConnected && box.isConnected && contentIdentity(entry.element) === entry.identity && this.sourceMatches(entry);
       const running = /* @__PURE__ */ new Set();
       const render = () => {
@@ -4695,9 +5002,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         if (entry.kind !== "title" && this.settings.vocabulary && !entry.learning) {
           const owner = entry.element.closest('article[data-testid="tweet"],shreddit-post,.thing.link,[data-testid="post-container"],[data-testid="search-post-with-content-preview"]');
           const permalink = owner?.querySelector("time")?.closest("a")?.getAttribute("href") ?? owner?.getAttribute("permalink") ?? owner?.querySelector('a[href*="/comments/"]')?.getAttribute("href") ?? location.href;
-          const learningAnchor = entry.element.closest("[data-ft-long-post]")?.querySelector(':scope > [data-ft-owned="long-post-toggle"]') ?? box;
-          entry.learning = mountVocabulary(learningAnchor, postContext, new URL(permalink, location.href).href, this.service, { original: entry.element, translations: entry.inlineBoxes.length ? entry.inlineBoxes : [box] });
+          entry.learning = mountVocabulary(learningAnchor(entry.element, box), postContext, new URL(permalink, location.href).href, this.service, { original: entry.element, translations: entry.inlineBoxes.length ? entry.inlineBoxes : [box] });
         }
+        if (isXSite() && !pending.size && !failed.size) entry.restoreView = restoreView;
         if (inline) {
           for (const plan of plans) {
             const target = entry.inlineBoxes[plan.index];
@@ -4716,13 +5023,16 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
             rendered.set(plan.index, stamp2);
             if (value !== void 0) {
               const fragment = renderTranslationText(source, value, streaming.has(plan.index));
-              if (fragment) target.replaceChildren(fragment);
+              if (fragment) showTranslationResult(target, fragment);
             } else if (pending.has(plan.index)) {
-              const status = document.createElement("span");
-              status.className = failed.has(plan.index) ? "hnr-translation-failure" : "hnr-translation-placeholder";
-              if (failed.has(plan.index)) status.textContent = `翻译失败：${failureReasons.get(plan.index) ?? "未知错误"}（已保留原文）`;
-              target.replaceChildren(status);
+              if (failed.has(plan.index)) {
+                const status = document.createElement("span");
+                status.className = "hnr-translation-failure";
+                status.textContent = `翻译失败：${failureReasons.get(plan.index) ?? "未知错误"}（已保留原文）`;
+                target.replaceChildren(status);
+              } else target.replaceChildren(translationLoadingPlaceholder(document, plan));
             }
+            applyTranslationVisualState(target, plan, visualState);
             if (failed.has(plan.index)) {
               const retry = document.createElement("button");
               retry.type = "button";
@@ -4743,7 +5053,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         box.toggleAttribute("data-ft-streaming", streaming.size > 0);
         if (this.translationOnly && pending.size === 0 && failed.size === 0 && !entry.element.contains(more)) entry.originals.hide(entry.element);
         sectionRenderer ??= new TranslationSectionsRenderer(snapshot, box);
-        sectionRenderer.render(translations, { pending, failed, streaming });
+        sectionRenderer.render(translations, visualState);
         for (const status of box.querySelectorAll(':scope > [data-ft-owned="translation-status"]')) status.remove();
         if (failed.size) {
           const reason = document.createElement("span");
@@ -6527,7 +6837,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     if (document.querySelector('[data-ft-owned="style"]')) return;
     const style = document.createElement("style");
     style.dataset.ftOwned = "style";
-    style.textContent = `[data-ft-owned="translation"]{box-sizing:border-box;margin:6px 0 10px;padding:6px 0 6px 10px;border-inline-start:2px solid #e86a3280;color:inherit;font:inherit;line-height:1.65;overflow-wrap:anywhere;white-space:normal;cursor:auto;contain:style}
+    style.textContent = `[data-ft-owned="translation"]{--ft-translation-block-chrome:12px;box-sizing:border-box;margin:6px 0 10px;padding:6px 0 6px 10px;border-inline-start:2px solid #e86a3280;color:inherit;font:inherit;line-height:1.65;overflow-wrap:anywhere;white-space:normal;cursor:auto;contain:style}
 [data-ft-owned="translation"] p{margin:4px 0;white-space:pre-wrap;font-size:inherit;line-height:inherit}
 [data-ft-owned="translation"] > :first-child{margin-block-start:0}
 [data-ft-owned="translation"] > :last-child{margin-block-end:0}
@@ -6535,14 +6845,24 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
 [data-ft-owned="translation"] a:hover{text-decoration:underline}
 [data-ft-owned="translation"] pre{white-space:pre-wrap}
 [data-ft-owned="translation"] button{font:inherit;font-size:12px;color:inherit;background:transparent;border:1px solid #8888;border-radius:6px;padding:4px 8px;cursor:pointer}
-[data-ft-owned="translation"] .hnr-translation-placeholder{display:block;min-height:1.65em;min-height:1lh;opacity:.45;overflow-anchor:none}
-[data-ft-owned="translation"] :is(.hnr-translation-placeholder,.hnr-translation-placeholder *, .hnr-translation-section.is-loading,.hnr-translation-section.is-streaming),[data-ft-owned="translation"] :is(.hnr-translation-placeholder,.hnr-translation-placeholder *)::before,[data-ft-owned="translation"] :is(.hnr-translation-placeholder,.hnr-translation-placeholder *)::after{animation:none!important;transition:none!important}
-[data-ft-owned="translation"] .hnr-translation-placeholder::after{content:'…';font-size:12px}
+[data-ft-owned="translation"] .hnr-translation-placeholder{display:block;inline-size:min(20em,55vw);max-inline-size:100%;overflow-anchor:none}
+[data-ft-owned="translation"] .hnr-translation-placeholder>span{display:flex;align-items:center;block-size:1.65em;block-size:1lh}
+[data-ft-owned="translation"] .hnr-translation-placeholder>span::before{content:'';inline-size:100%;block-size:.42em;border-radius:1em;background:currentColor;opacity:.16}
+[data-ft-owned="translation"] .hnr-translation-placeholder>span:last-child{inline-size:64%}
+:is([data-ft-owned="translation"],[data-ft-owned="translation"] *)[data-ft-translation-lines]{--ft-translation-reserve:1lh;min-block-size:var(--ft-translation-reserve)}
+:is([data-ft-owned="translation"],[data-ft-owned="translation"] *)[data-ft-translation-lines="2"]{--ft-translation-reserve:2lh}
+:is([data-ft-owned="translation"],[data-ft-owned="translation"] *)[data-ft-translation-lines="3"]{--ft-translation-reserve:3lh}
+[data-ft-owned="translation"][data-ft-translation-lines]{min-block-size:calc(var(--ft-translation-reserve) + var(--ft-translation-block-chrome))}
+@media (prefers-reduced-motion:no-preference){
+  [data-ft-owned="translation"] .hnr-translation-placeholder{animation:ft-translation-wait 1.5s ease-in-out 3}
+  [aria-hidden="true"] [data-ft-owned="translation"] .hnr-translation-placeholder{animation:none}
+}
+@keyframes ft-translation-wait{0%,100%{opacity:1}50%{opacity:.58}}
 [data-ft-owned="translation"] .hnr-translation-failure{font-size:12px;opacity:.65}
 
 [data-ft-original-hidden]{display:none!important}
 
-[data-ft-owned="translation"].ft-translation-only{border-inline-start:0;padding:0;margin:8px 0 12px}
+[data-ft-owned="translation"].ft-translation-only{--ft-translation-block-chrome:0px;border-inline-start:0;padding:0;margin:8px 0 12px}
 [data-ft-owned="translation"].ft-translation-title{font-size:var(--ft-title-size,1.25em);font-weight:600;line-height:1.5}
 [data-ft-owned="translation"].ft-translation-title :is(h1,h2,h3){font-size:inherit;font-weight:inherit;line-height:inherit}
 
@@ -6553,13 +6873,13 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
 [data-ft-x-right-hidden] article[data-testid="tweet"] [role="group"]:has([data-testid="reply"]):has(:is([data-testid="like"],[data-testid="unlike"])) > div{flex:0 0 auto!important;width:auto!important;margin-inline:0!important}
 
 /* HN Reader translation themes, scoped to bilingual translation boxes. */
-[data-ft-owned="translation"][data-translation-theme]:not(.ft-translation-only){border:0;padding:0;background:none}
-[data-ft-owned="translation"][data-translation-theme="quote"]:not(.ft-translation-only){border-inline-start:2px solid #8885;padding:.35em .65em;border-radius:0 .4em .4em 0;background:#88888808}
+[data-ft-owned="translation"][data-translation-theme]:not(.ft-translation-only){--ft-translation-block-chrome:0px;border:0;padding:0;background:none}
+[data-ft-owned="translation"][data-translation-theme="quote"]:not(.ft-translation-only){--ft-translation-block-chrome:.7em;border-inline-start:2px solid #8885;padding:.35em .65em;border-radius:0 .4em .4em 0;background:#88888808}
 [data-ft-owned="translation"][data-translation-theme="weakening"]:not(.ft-translation-only){opacity:.58}
-[data-ft-owned="translation"][data-translation-theme="dividing-line"]:not(.ft-translation-only){border-top:1px solid #8884;padding-top:.5em}
+[data-ft-owned="translation"][data-translation-theme="dividing-line"]:not(.ft-translation-only){--ft-translation-block-chrome:calc(.5em + 1px);border-top:1px solid #8884;padding-top:.5em}
 [data-ft-owned="translation"][data-translation-theme="underline"]:not(.ft-translation-only){text-decoration:underline;text-decoration-color:#8887;text-decoration-thickness:1px;text-underline-offset:.18em}
-[data-ft-owned="translation"][data-translation-theme="highlight"]:not(.ft-translation-only){padding:.5em .7em;border-radius:.55em;background:#e9b94922}
-[data-ft-owned="translation"][data-translation-theme="paper"]:not(.ft-translation-only){padding:.35em .7em;border:1px solid #8884;border-radius:.6em;background:#8888880a;box-shadow:0 .18em .55em #0f172a12}
+[data-ft-owned="translation"][data-translation-theme="highlight"]:not(.ft-translation-only){--ft-translation-block-chrome:1em;padding:.5em .7em;border-radius:.55em;background:#e9b94922}
+[data-ft-owned="translation"][data-translation-theme="paper"]:not(.ft-translation-only){--ft-translation-block-chrome:calc(.7em + 2px);padding:.35em .7em;border:1px solid #8884;border-radius:.6em;background:#8888880a;box-shadow:0 .18em .55em #0f172a12}
 /* Preserve bare-text translations, but collapse host markup whitespace around blocks. */
 [data-ft-owned="translation"]:not(:has(> :is(p,ul,ol,blockquote,pre,table,h1,h2,h3,h4))){white-space:pre-wrap}
 [data-testid="tweetText"] > [data-ft-owned="translation"]{margin-block:6px 12px}
@@ -6771,22 +7091,17 @@ article[data-testid="tweet"] [data-testid="Tweet-User-Avatar"] [data-testid^="Us
     });
     restart();
     window.addEventListener("pagehide", (event) => {
+      cache.flush();
+      if (event.persisted) return;
       runtime?.destroy();
       runtime = void 0;
-      cache.flush();
-      search.close(false);
-      if (!event.persisted) {
-        search.destroy();
-        layout.destroy();
-        redditMedia.destroy();
-        redditAds.destroy();
-        removeControls();
-        fonts.destroy();
-        style.remove();
-      }
-    });
-    window.addEventListener("pageshow", (event) => {
-      if (event.persisted) restart();
+      search.destroy();
+      layout.destroy();
+      redditMedia.destroy();
+      redditAds.destroy();
+      removeControls();
+      fonts.destroy();
+      style.remove();
     });
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot, { once: true });

@@ -102,7 +102,7 @@ function showWordPopup(anchor: HTMLElement, word: VocabularyWord, sourceUrl: str
   document.addEventListener('keydown', key); window.addEventListener('scroll', close, true); window.addEventListener('resize', close);
   return close;
 }
-export function mountVocabulary(anchor: HTMLElement, source: string, sourceUrl: string, service: TranslationService, targets?: { original: HTMLElement; translations: HTMLElement[] }): () => void {
+export function mountVocabulary(anchor: HTMLElement, source: string, sourceUrl: string, service: TranslationService, targets?: { original: HTMLElement; translations: HTMLElement[] }): (() => void) & { move(anchor: HTMLElement, original: HTMLElement): void } {
   const host = document.createElement('div'); host.dataset.ftOwned = 'learning'; host.hidden = true; anchor.after(host);
   const shadow = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style'); style.textContent = `
@@ -128,7 +128,7 @@ export function mountVocabulary(anchor: HTMLElement, source: string, sourceUrl: 
   section.append(status, cards, actions); shadow.append(section);
   const controller = new AbortController();
   let queuedKey: string | undefined;
-  const observed = targets?.original ?? anchor;
+  let observed = targets?.original ?? anchor;
   const rect = observed.getBoundingClientRect();
   let visible = !document.hidden && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight;
   const visibility = typeof IntersectionObserver === 'undefined' ? undefined : new IntersectionObserver(entries => {
@@ -246,7 +246,14 @@ export function mountVocabulary(anchor: HTMLElement, source: string, sourceUrl: 
     } finally { running = false; section.removeAttribute('aria-busy'); }
   };
   void Promise.resolve().then(load);
-  return () => { controller.abort(); service.worker.release(highlightOwner); service.worker.release(paintOwner); stopCombined?.(); visibility?.disconnect(); translationObserver.disconnect(); highlights.clear(); stopWordSpeech(shadow); host.remove(); };
+  const destroy = (): void => { controller.abort(); service.worker.release(highlightOwner); service.worker.release(paintOwner); stopCombined?.(); visibility?.disconnect(); translationObserver.disconnect(); highlights.clear(); stopWordSpeech(shadow); host.remove(); };
+  return Object.assign(destroy, { move(nextAnchor: HTMLElement, original: HTMLElement): void {
+    if (nextAnchor.nextElementSibling !== host) nextAnchor.after(host);
+    if (!targets || observed === original) return;
+    visibility?.unobserve(observed); observed = original; visibility?.observe(observed);
+    targets.original = original;
+    refreshHighlights();
+  } });
 }
 
 export function renderWordbook(root: HTMLElement): () => void {

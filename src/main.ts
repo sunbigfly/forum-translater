@@ -34,10 +34,10 @@ function boot(): void {
   });
   restart();
   window.addEventListener('pagehide', event => {
-    runtime?.destroy(); runtime = undefined; cache.flush();
-    search.close(false);
-    if (!event.persisted) { search.destroy(); layout.destroy(); redditMedia.destroy(); redditAds.destroy(); removeControls(); fonts.destroy(); style.remove(); }
+    cache.flush();
+    if (event.persisted) return;
+    runtime?.destroy(); runtime = undefined;
+    search.destroy(); layout.destroy(); redditMedia.destroy(); redditAds.destroy(); removeControls(); fonts.destroy(); style.remove();
   });
-  window.addEventListener('pageshow', event => { if (event.persisted) restart(); });
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true }); else boot();

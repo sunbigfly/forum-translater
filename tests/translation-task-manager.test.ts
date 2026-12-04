@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { TranslationTaskManager } from "../src/translation/translation-task-manager";
+import { TranslationRateLimitError } from "../src/translation/retry";
 
 describe("TranslationTaskManager", () => {
   it('releases background preparation holds on abort and tolerates repeated cleanup', async () => {
@@ -214,6 +215,34 @@ describe("TranslationTaskManager", () => {
     }, () => Promise.resolve("translated"));
 
     expect(result).toBe("translated");
+    manager.destroy();
+  });
+
+  it("rejects a request above the configured estimated TPM without dispatching it", async () => {
+    const manager = new TranslationTaskManager();
+    const send = vi.fn();
+    await expect(manager.request({
+      key: "oversized",
+      serviceKey: "ai:test",
+      priority: "visible",
+      signal: new AbortController().signal,
+      quota: { requestsPerMinute: 30, tokensPerMinute: 100 },
+      estimatedTokens: 10000,
+    }, send)).rejects.toThrow("超过每分钟上限 100");
+    expect(send).not.toHaveBeenCalled();
+    manager.destroy();
+  });
+
+  it("honors Retry-After for queued requests to the same service", async () => {
+    let now = 0;
+    const delay = vi.fn((milliseconds: number) => { now += milliseconds; return Promise.resolve(); });
+    const manager = new TranslationTaskManager({ maxConcurrent: 1, now: () => now, delay });
+    const options = { serviceKey: "ai:test", priority: "visible" as const, signal: new AbortController().signal };
+    const fail = manager.request({ ...options, key: "limited" }, async () => { throw new TranslationRateLimitError("HTTP 429", "Retry-After: 3"); });
+    const next = manager.request({ ...options, key: "following" }, async () => now);
+    await expect(fail).rejects.toThrow("HTTP 429");
+    await expect(next).resolves.toBe(3000);
+    expect(delay).toHaveBeenCalledWith(3000, expect.any(AbortSignal));
     manager.destroy();
   });
 

@@ -9,13 +9,41 @@ import { contentIdentity, discover, isReadable, OWNED, sourceSnapshot } from './
 import { OriginalVisibility } from './original-visibility';
 import { isXSite, loadTranslationOnly, type Kind, type Settings, type TranslationTheme } from './settings';
 import { TranslationService } from './translation/service';
-import { renderTranslationText, TranslationSectionsRenderer, translationBlockNeedsTranslation, translationSectionPlans, translationTextPlan } from './translation/translation-text';
+import { applyTranslationVisualState, renderTranslationText, showTranslationResult, TranslationSectionsRenderer, translationBlockNeedsTranslation, translationLoadingPlaceholder, translationSectionPlans, translationTextPlan } from './translation/translation-text';
 import { TRANSLATION_PROMPT_VERSION } from './translation/translation-prompt';
 import { isOwnedMutation } from './dom-mutations';
 interface Entry {
   element: HTMLElement; kind: Kind; box: HTMLDivElement | null; controller: AbortController | null;
   near: boolean; visible: boolean; state: 'idle' | 'loading' | 'done' | 'error';
-  signature: string; sourceSignature: string | null; identity: string; owner: string; completed: Map<number, string>; inlineBoxes: HTMLDivElement[]; originals: OriginalVisibility; learning: (() => void) | null;
+  signature: string; sourceSignature: string | null; identity: string; owner: string; completed: Map<number, string>; inlineBoxes: HTMLDivElement[]; originals: OriginalVisibility; learning: ReturnType<typeof mountVocabulary> | null;
+  route: string; restoreView?: (element: HTMLElement) => boolean;
+}
+function viewIsMounted(entry: Entry): boolean {
+  return entry.element.isConnected && !!entry.box?.isConnected && entry.inlineBoxes.every(box => box.isConnected);
+}
+function placeBox(element: HTMLElement, box: HTMLElement): void {
+  const link = element.closest('a');
+  const anchor = link ?? element;
+  const slot = anchor.getAttribute('slot');
+  if (slot === null) box.removeAttribute('slot'); else box.setAttribute('slot', slot);
+  // Keep translations outside clickable title links.
+  if (!link && element.matches('li,td,th')) element.append(box); else anchor.after(box);
+}
+function placeInlineBox(element: HTMLElement, box: HTMLElement, placement: { anchor: HTMLElement | undefined; range: Range | undefined }): void {
+  if (placement.range) {
+    const insertion = placement.range.cloneRange(); insertion.collapse(false);
+    // Exit terminal inline ancestors so translations never become link labels.
+    for (;;) {
+      const node = insertion.startContainer;
+      const end = node instanceof Text ? node.length : node.childNodes.length;
+      if (node === element || insertion.startOffset !== end || !element.contains(node)) break;
+      insertion.setStartAfter(node); insertion.collapse(true);
+    }
+    insertion.insertNode(box);
+  } else if (placement.anchor?.matches('li,td,th')) placement.anchor.append(box); else placement.anchor?.after(box);
+}
+function learningAnchor(element: HTMLElement, box: HTMLElement): HTMLElement {
+  return element.closest('[data-ft-long-post]')?.querySelector<HTMLElement>(':scope > [data-ft-owned="long-post-toggle"]') ?? box;
 }
 function matchTextStyle(target: HTMLElement, source: Element): void {
   const style = getComputedStyle(source);
@@ -33,12 +61,19 @@ export class RedditRuntime {
   private visibleObserver: IntersectionObserver;
   private mutations: MutationObserver;
   private roots = new Set<ParentNode>();
+  private pendingStarts = new Map<Entry, boolean>();
+  private viewportOrder = new Map<string, number>();
   private sequence = 0;
+  private viewportScrollY = window.scrollY;
+  private scrollingUp = false;
   private destroyed = false;
   private nativeExpansions = new Map<HTMLElement, number>();
   private nativeLongSources = new WeakMap<HTMLElement, string>();
   private nativeExpansionQueued = false;
   private route = location.href;
+  private observedXRoute = this.route;
+  private postBackgroundRoutes: string[] = [];
+  private returningFromPost = false;
   private translationOnly: boolean;
   private tabTitle = new TabTitle();
   private feed = new FeedDeduplicator();
@@ -52,9 +87,12 @@ export class RedditRuntime {
       for (const change of changes) {
         const entry = this.entries.get(change.target as HTMLElement);
         if (!entry) continue;
+        const wasNear = entry.near;
         entry.near = change.isIntersecting;
         if (entry.near) this.start(entry);
+        else if (wasNear && !entry.visible && entry.state === 'loading' && this.settings.provider === 'ai') this.cancel(entry);
       }
+      if (this.settings.provider === 'ai') this.updateForeground();
     }, { rootMargin: `${settings.before}px 0px ${settings.after}px 0px` });
     this.visibleObserver = new IntersectionObserver(changes => {
       for (const change of changes) {
@@ -62,7 +100,10 @@ export class RedditRuntime {
         if (!entry) continue;
         entry.visible = change.isIntersecting;
         if (entry.visible) { this.service.promote(entry.owner, 'visible'); this.start(entry); }
-        else this.service.deprioritize(entry.owner);
+        else {
+          this.service.deprioritize(entry.owner);
+          if (!entry.near && entry.state === 'loading' && this.settings.provider === 'ai') this.cancel(entry);
+        }
       }
       this.updateForeground();
     });
@@ -76,6 +117,7 @@ export class RedditRuntime {
     this.roots.add(document); this.reconcile();
   }
   private onMutations(records: MutationRecord[]): void {
+    this.trackPostNavigation();
     let relevant = location.href !== this.route;
     let expanded = false;
     for (const record of records) {
@@ -98,6 +140,7 @@ export class RedditRuntime {
         this.roots.add(owner.element);
       } else if (record.type !== 'childList') this.roots.add(target);
     }
+    if (relevant && this.returningFromPost) queueMicrotask(() => this.restorePostViewsBeforePaint());
     if (expanded && !this.nativeExpansionQueued) {
       this.nativeExpansionQueued = true;
       queueMicrotask(() => {
@@ -129,7 +172,11 @@ export class RedditRuntime {
       this.roots.add(owner); this.schedule(); return;
     }
   };
-  private onRoute = (): void => { this.schedule(); };
+  private onRoute = (): void => {
+    this.trackPostNavigation();
+    if (this.returningFromPost) queueMicrotask(() => this.restorePostViewsBeforePaint());
+    this.schedule();
+  };
   private onVisibility = (): void => {
     for (const entry of this.entries.values()) {
       if (!document.hidden) this.start(entry);
@@ -155,13 +202,26 @@ export class RedditRuntime {
   private updateForeground(): void {
     // IntersectionObserver already supplies visibility. Reading rects while sorting
     // every visible post can force layout during a swipe, especially inside dialogs.
-    let first: Entry | undefined;
-    for (const entry of this.entries.values()) {
-      if (!entry.visible || entry.state !== 'idle' && entry.state !== 'loading'
-        || isXPostBackground(entry.element) || !isReadable(entry.element, false)) continue;
-      if (!first || first.element.compareDocumentPosition(entry.element) & Node.DOCUMENT_POSITION_PRECEDING) first = entry;
-    }
-    this.service.setForeground(first?.owner);
+    const ai = this.settings.provider === 'ai';
+    const ordered = [...this.entries.values()].filter(entry => (entry.visible || ai && entry.near) && (entry.state === 'idle' || entry.state === 'loading')
+      && !isXPostBackground(entry.element) && isReadable(entry.element, false));
+    ordered.sort((a, b) => {
+      const position = a.element.compareDocumentPosition(b.element);
+      if (position & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+      return position & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 0;
+    });
+    const visible = ordered.filter(entry => entry.visible).map(entry => entry.owner);
+    if (!ai) { this.service.setViewport(visible); return; }
+    const scrollY = window.scrollY;
+    if (scrollY !== this.viewportScrollY) this.scrollingUp = scrollY < this.viewportScrollY;
+    this.viewportScrollY = scrollY;
+    if (this.scrollingUp) ordered.reverse();
+    const firstVisible = ordered.findIndex(entry => entry.visible);
+    const ahead = ordered.slice(Math.max(0, firstVisible + 1)).filter(entry => !entry.visible);
+    const behind = firstVisible >= 0 ? ordered.slice(0, firstVisible).reverse() : [];
+    const nearby = [...ahead, ...behind].map(entry => entry.owner);
+    this.viewportOrder = new Map([...visible, ...nearby].map((owner, index) => [owner, index]));
+    this.service.setViewport(visible, nearby);
   }
   private remove(entry: Entry): void {
     this.detached.delete(entry);
@@ -169,18 +229,43 @@ export class RedditRuntime {
     this.cancel(entry); entry.originals.restore(); for (const item of entry.inlineBoxes) item.remove(); entry.box?.remove(); this.nearObserver.unobserve(entry.element);
     this.visibleObserver.unobserve(entry.element); this.service.release(entry.owner); this.entries.delete(entry.element);
   }
+  private trackPostNavigation(): void {
+    const route = location.href;
+    if (route === this.observedXRoute || !isXSite()) return;
+    const backgroundIndex = this.postBackgroundRoutes.indexOf(route);
+    this.returningFromPost = backgroundIndex >= 0;
+    if (this.returningFromPost) this.postBackgroundRoutes.splice(backgroundIndex);
+    else if (isXPostPath(new URL(route).pathname)) {
+      this.postBackgroundRoutes.push(this.observedXRoute);
+      if (this.postBackgroundRoutes.length > 20) this.postBackgroundRoutes.shift();
+    } else this.postBackgroundRoutes = [];
+    this.observedXRoute = route;
+  }
+  private restorePostViewsBeforePaint(): void {
+    if (this.destroyed || location.href !== this.observedXRoute || !this.returningFromPost || !this.roots.size) return;
+    // A replacement row can first appear during touch or native scroll restoration.
+    // Reattach its completed view in the host DOM batch, ahead of scroll-idle work.
+    for (const entry of this.entries.values()) {
+      if (entry.route === this.observedXRoute && entry.state === 'done' && entry.restoreView && !viewIsMounted(entry)) {
+        this.reconcile();
+        return;
+      }
+    }
+  }
   private reconcile(): void {
     if (this.destroyed) return;
+    this.trackPostNavigation();
     this.longPosts.reconcile();
     this.feed.reconcile();
     if (this.route !== location.href) {
-      const nativePostNavigation = isXSite() && document.documentElement.hasAttribute('data-ft-x-post-layout')
+      const x = isXSite();
+      const nativePostNavigation = x && document.documentElement.hasAttribute('data-ft-x-post-layout')
         && (isXPostPath(new URL(this.route, location.href).pathname) || isXPostPath(location.pathname ?? ''));
       this.tabTitle.reset();
       this.route = location.href; this.translationOnly = loadTranslationOnly();
       // X may keep the feed tree while showing a Post. Do not tear down its
       // translations, vocabulary listeners, or task manager just because the URL changed.
-      if (!isXSite()) {
+      if (!x) {
         for (const entry of this.entries.values()) this.remove(entry);
         this.service.resetPending();
       }
@@ -194,11 +279,17 @@ export class RedditRuntime {
       // Keep its actual nodes briefly; cap retention to avoid collecting virtualized history.
       if (isXSite() && entry.state === 'done') {
         const since = this.detached.get(entry) ?? Date.now(); this.detached.set(entry, since);
-        if (Date.now() - since < 60000) continue;
+        if (Date.now() - since < 60000 || this.postBackgroundRoutes.includes(entry.route) || this.returningFromPost && entry.route === this.route) continue;
       }
       this.remove(entry);
     }
     while (this.detached.size > 50) { const oldest = this.detached.keys().next().value; if (oldest) this.remove(oldest); }
+    const retained = new Map<string, Entry[]>();
+    if (this.returningFromPost) for (const entry of this.entries.values()) {
+      if (entry.route !== this.route || !entry.identity || entry.state !== 'done' || !entry.restoreView || viewIsMounted(entry)) continue;
+      const matches = retained.get(entry.identity);
+      if (matches) matches.push(entry); else retained.set(entry.identity, [entry]);
+    }
     for (const root of this.roots) {
       if (root instanceof Element && !root.isConnected) continue;
       for (const candidate of discover(root)) {
@@ -209,7 +300,7 @@ export class RedditRuntime {
         if (!this.settings[kind]) continue;
         const known = this.entries.get(candidate.element);
         if (known && known.sourceSignature === known.signature && known.identity === contentIdentity(candidate.element)
-          && !/^zh(?:-|$)/i.test(candidate.element.lang) && (known.state !== 'done' || known.box?.isConnected)) {
+          && !/^zh(?:-|$)/i.test(candidate.element.lang) && (known.state !== 'done' || viewIsMounted(known))) {
           if (known.state !== 'done') { if (isReadable(known.element)) this.start(known); else this.cancel(known); }
           continue;
         }
@@ -221,7 +312,13 @@ export class RedditRuntime {
         const identity = contentIdentity(element);
         const existing = this.entries.get(element);
         if (/^zh(?:-|$)/i.test(element.lang)) { if (existing) this.remove(existing); continue; }
-        if (existing && (existing.signature !== signature || existing.identity !== identity || !existing.box?.isConnected && existing.state === 'done')) this.remove(existing);
+        const matches = retained.get(identity);
+        const restore = matches?.find(entry => entry.kind === kind && entry.signature === signature && (!existing || existing === entry));
+        if (restore && (isXPostPath(location.pathname) || !element.closest('[role="dialog"]')) && restore.restoreView?.(element)) {
+          matches?.splice(matches.indexOf(restore), 1);
+          continue;
+        }
+        if (existing && (existing.signature !== signature || existing.identity !== identity || existing.state === 'done' && !viewIsMounted(existing))) this.remove(existing);
         if (this.entries.has(element)) {
           const current = this.entries.get(element);
           if (current) {
@@ -240,7 +337,7 @@ export class RedditRuntime {
         const visibleNow = !document.hidden && rect.width > 0 && rect.height > 0
           && rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth;
         const entry: Entry = { element, kind, box: null, controller: null, near: sameContent ? existing.near : false, visible: sameContent ? existing.visible : false,
-          state: 'idle', completed: new Map(), inlineBoxes: [], originals: new OriginalVisibility(), learning: null, signature, sourceSignature: signature, identity, owner: sameContent ? existing.owner : String(++this.sequence) };
+          state: 'idle', completed: new Map(), inlineBoxes: [], originals: new OriginalVisibility(), learning: null, signature, sourceSignature: signature, identity, route: this.route, owner: sameContent ? existing.owner : String(++this.sequence) };
         if (visibleNow) { entry.visible = true; entry.near = true; }
         this.entries.set(element, entry); this.nearObserver.observe(element); this.visibleObserver.observe(element);
         if (entry.near || entry.visible) this.start(entry);
@@ -251,18 +348,44 @@ export class RedditRuntime {
   }
   private cancel(entry: Entry): void {
     this.service.worker.release(`start:${entry.owner}`);
+    this.pendingStarts.delete(entry);
+    if (!this.pendingStarts.size) this.service.worker.release('start-entries');
     entry.controller?.abort(); entry.controller = null;
     if (entry.state === 'loading') {
       entry.state = 'idle';
       if (entry.completed.size && entry.box) {
-        for (const placeholder of entry.box.querySelectorAll('.hnr-translation-placeholder')) placeholder.remove();
+        for (const container of [entry.box, ...entry.inlineBoxes]) {
+          for (const placeholder of container.querySelectorAll('.hnr-translation-placeholder')) {
+            placeholder.parentElement?.removeAttribute('data-ft-translation-lines');
+            placeholder.remove();
+          }
+        }
       } else { entry.box?.remove(); for (const item of entry.inlineBoxes) item.remove(); entry.inlineBoxes = []; entry.box = null; }
     }
     this.service.release(entry.owner);
   }
   private start(entry: Entry, manual = false): void {
     if (this.destroyed || entry.state !== 'idle' && !(manual && entry.state === 'error')) return;
-    this.service.worker.render(`start:${entry.owner}`, () => this.begin(entry, manual), 0);
+    if (this.settings.provider !== 'ai') {
+      this.service.worker.render(`start:${entry.owner}`, () => this.begin(entry, manual), 0);
+      return;
+    }
+    this.pendingStarts.set(entry, manual || this.pendingStarts.get(entry) === true);
+    this.scheduleStarts();
+  }
+  private scheduleStarts(delay = 0): void {
+    this.service.worker.render('start-entries', () => {
+      const starts = [...this.pendingStarts].sort(([a, manualA], [b, manualB]) => Number(manualB) - Number(manualA)
+        || Number(b.visible) - Number(a.visible)
+        || (this.viewportOrder.get(a.owner) ?? Number.MAX_SAFE_INTEGER) - (this.viewportOrder.get(b.owner) ?? Number.MAX_SAFE_INTEGER));
+      const deadline = performance.now() + 8;
+      for (const [entry, manual] of starts.slice(0, 8)) {
+        this.pendingStarts.delete(entry);
+        this.begin(entry, manual);
+        if (performance.now() >= deadline) break;
+      }
+      if (this.pendingStarts.size) this.scheduleStarts(16);
+    }, delay);
   }
   private begin(entry: Entry, manual = false): void {
     if (this.entries.get(entry.element) !== entry) return;
@@ -314,6 +437,7 @@ export class RedditRuntime {
     const failed = new Set<number>();
     const failureReasons = new Map<number, string>();
     const streaming = new Set<number>();
+    const visualState = { pending, failed, streaming };
     const rendered = new Map<number, string>();
     let renderedState: string | undefined;
     let sectionRenderer: TranslationSectionsRenderer | undefined;
@@ -332,20 +456,15 @@ export class RedditRuntime {
     box.dataset.translationTheme = this.settings.translationTheme;
     box.dataset.ftFont = entry.kind === 'title' || entry.element.matches('h1,h2,h3,h4,h5,h6') ? 'title' : 'body';
     box.lang = 'zh-CN'; box.setAttribute('aria-label', '中文翻译');
-    // Keep translations outside clickable title links without replacing host content.
-    const anchor = entry.element.closest('a');
-    const insertionAnchor = anchor ?? entry.element;
-    const slot = insertionAnchor.getAttribute('slot');
-    if (slot !== null) box.setAttribute('slot', slot);
-    if (!anchor && entry.element.matches('li,td,th')) entry.element.append(box);
-    else insertionAnchor.after(box);
+    placeBox(entry.element, box);
     entry.box?.remove(); entry.box = box;
     for (const item of entry.inlineBoxes) item.remove(); entry.inlineBoxes = [];
-    const placements = plans.map(plan => {
-      let node: Node | undefined = snapshot;
+    const locatePlacements = (source: HTMLElement, originals: Map<Node, HTMLElement>, ranges?: Range[]) => plans.map(plan => {
+      let node: Node | undefined = source;
       for (const index of plan.path) node = node?.childNodes[index];
-      return { node, anchor: node ? origins.get(node) : undefined, range: x?.ranges[plan.index] };
+      return { node, anchor: node ? originals.get(node) : undefined, range: ranges?.[plan.index] };
     });
+    const placements = locatePlacements(snapshot, origins, x?.ranges);
     // X can expand the first Text node in place. Splitting it for inline translations
     // would leave the remaining preview text behind when X writes the full body.
     const inline = this.nativeLongSources.get(entry.element) !== entry.identity
@@ -357,22 +476,51 @@ export class RedditRuntime {
         matchTextStyle(part, placement.anchor ?? entry.element);
         part.dataset.translationTheme = this.settings.translationTheme;
         part.dataset.ftFont = placement.anchor?.matches('h1,h2,h3,h4,h5,h6') || box.dataset.ftFont === 'title' ? 'title' : 'body';
-        if (placement.range) {
-          const insertion = placement.range.cloneRange(); insertion.collapse(false);
-          // Exit terminal inline ancestors so translations never become link labels.
-          for (;;) {
-            const node = insertion.startContainer;
-            const end = node instanceof Text ? node.length : node.childNodes.length;
-            if (node === entry.element || insertion.startOffset !== end || !entry.element.contains(node)) break;
-            insertion.setStartAfter(node); insertion.collapse(true);
-          }
-          insertion.insertNode(part);
-        }
-        else if (placement.anchor?.matches('li,td,th')) placement.anchor.append(part); else placement.anchor?.after(part);
+        placeInlineBox(entry.element, part, placement);
         entry.inlineBoxes.push(part);
       }
       for (const separator of x?.separators ?? []) entry.originals.hideRange(separator);
     }
+    const restoreView = (element: HTMLElement): boolean => {
+      if (element.tagName !== entry.element.tagName || box.classList.contains('ft-translation-only') !== this.translationOnly) return false;
+      const previous = entry.element;
+      const nextMore = nativeMoreButton(element);
+      if (inline && nextMore) return false;
+      entry.originals.restore();
+      // Recompute attachment points from the new host source. The translated DOM
+      // and the vocabulary component keep their rendered children and listeners.
+      let nextPlacements: typeof placements = [];
+      let nextSeparators: Range[] = [];
+      if (inline) {
+        for (const part of entry.inlineBoxes) part.remove();
+        const next = xParagraphs(element);
+        const nextOrigins = new Map<Node, HTMLElement>();
+        nextPlacements = locatePlacements(next?.snapshot ?? sourceSnapshot(element, nextOrigins), nextOrigins, next?.ranges);
+        if (nextPlacements.some(placement => !placement.anchor && !placement.range)) return false;
+        nextSeparators = next?.separators ?? [];
+      }
+      placeBox(element, box);
+      for (const [index, part] of entry.inlineBoxes.entries()) {
+        const placement = nextPlacements[index];
+        if (placement) placeInlineBox(element, part, placement);
+      }
+      for (const separator of nextSeparators) entry.originals.hideRange(separator);
+      if (this.translationOnly) {
+        if (inline) for (const [index, placement] of nextPlacements.entries()) {
+          if (!entry.completed.has(index)) continue;
+          if (placement.anchor) entry.originals.hide(placement.anchor); else if (placement.range) entry.originals.hideRange(placement.range);
+        }
+        else if (!element.contains(nextMore)) entry.originals.hide(element);
+      }
+      if (previous !== element) {
+        this.nearObserver.unobserve(previous); this.visibleObserver.unobserve(previous); this.entries.delete(previous);
+        this.nearObserver.observe(element); this.visibleObserver.observe(element); this.entries.set(element, entry);
+        if (this.nativeLongSources.get(previous) === entry.identity || nextMore) this.nativeLongSources.set(element, entry.identity);
+      }
+      entry.element = element; entry.sourceSignature = entry.signature; this.detached.delete(entry);
+      entry.learning?.move(learningAnchor(element, box), element);
+      return true;
+    };
     const current = (): boolean => !controller.signal.aborted && !this.destroyed
       && (this.route === location.href || isXPostBackground(entry.element) || isXPostBackgroundRoute(entry.element))
       && entry.element.isConnected && box.isConnected && contentIdentity(entry.element) === entry.identity
@@ -383,9 +531,9 @@ export class RedditRuntime {
       if (entry.kind !== 'title' && this.settings.vocabulary && !entry.learning) {
         const owner = entry.element.closest('article[data-testid="tweet"],shreddit-post,.thing.link,[data-testid="post-container"],[data-testid="search-post-with-content-preview"]');
         const permalink = owner?.querySelector('time')?.closest('a')?.getAttribute('href') ?? owner?.getAttribute('permalink') ?? owner?.querySelector('a[href*="/comments/"]')?.getAttribute('href') ?? location.href;
-        const learningAnchor = entry.element.closest('[data-ft-long-post]')?.querySelector<HTMLElement>(':scope > [data-ft-owned="long-post-toggle"]') ?? box;
-        entry.learning = mountVocabulary(learningAnchor, postContext, new URL(permalink, location.href).href, this.service, { original: entry.element, translations: entry.inlineBoxes.length ? entry.inlineBoxes : [box] });
+        entry.learning = mountVocabulary(learningAnchor(entry.element, box), postContext, new URL(permalink, location.href).href, this.service, { original: entry.element, translations: entry.inlineBoxes.length ? entry.inlineBoxes : [box] });
       }
+      if (isXSite() && !pending.size && !failed.size) entry.restoreView = restoreView;
       if (inline) {
         for (const plan of plans) {
           const target = entry.inlineBoxes[plan.index]; const source = placements[plan.index]?.node;
@@ -397,11 +545,14 @@ export class RedditRuntime {
           const stamp = JSON.stringify([value, pending.has(plan.index), failed.has(plan.index), streaming.has(plan.index), failureReasons.get(plan.index)]);
           if (rendered.get(plan.index) === stamp) continue;
           rendered.set(plan.index, stamp);
-          if (value !== undefined) { const fragment = renderTranslationText(source, value, streaming.has(plan.index)); if (fragment) target.replaceChildren(fragment); }
+          if (value !== undefined) { const fragment = renderTranslationText(source, value, streaming.has(plan.index)); if (fragment) showTranslationResult(target, fragment); }
           else if (pending.has(plan.index)) {
-            const status = document.createElement('span'); status.className = failed.has(plan.index) ? 'hnr-translation-failure' : 'hnr-translation-placeholder';
-            if (failed.has(plan.index)) status.textContent = `翻译失败：${failureReasons.get(plan.index) ?? '未知错误'}（已保留原文）`; target.replaceChildren(status);
+            if (failed.has(plan.index)) {
+              const status = document.createElement('span'); status.className = 'hnr-translation-failure';
+              status.textContent = `翻译失败：${failureReasons.get(plan.index) ?? '未知错误'}（已保留原文）`; target.replaceChildren(status);
+            } else target.replaceChildren(translationLoadingPlaceholder(document, plan));
           }
+          applyTranslationVisualState(target, plan, visualState);
           if (failed.has(plan.index)) { const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = '重试本段'; retry.onclick = event => { event.preventDefault(); event.stopPropagation(); void run(plan.index, true); }; target.append(retry); }
           else if (value === undefined && !pending.has(plan.index)) target.replaceChildren();
         }
@@ -413,7 +564,7 @@ export class RedditRuntime {
       box.toggleAttribute('data-ft-streaming', streaming.size > 0);
       if (this.translationOnly && pending.size === 0 && failed.size === 0 && !entry.element.contains(more)) entry.originals.hide(entry.element);
       sectionRenderer ??= new TranslationSectionsRenderer(snapshot, box);
-      sectionRenderer.render(translations, { pending, failed, streaming });
+      sectionRenderer.render(translations, visualState);
       for (const status of box.querySelectorAll(':scope > [data-ft-owned="translation-status"]')) status.remove();
       if (failed.size) {
         const reason = document.createElement('span'); reason.dataset.ftOwned = 'translation-status'; reason.className = 'hnr-translation-failure'; reason.setAttribute('role', 'status');

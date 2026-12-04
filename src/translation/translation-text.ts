@@ -121,11 +121,21 @@ export function translationSectionPlans(node: Element): readonly TranslationSect
   })));
 }
 
-function translationLoadingPlaceholder(document: Document): HTMLElement {
+function placeholderLines(plan: TranslationSectionPlan): number {
+  const text = plan.text.replace(/⟦\d+⟧/g, '');
+  return Math.min(3, Math.max(1, Math.ceil(text.length / 85), text.split('\n').length));
+}
+
+export function translationLoadingPlaceholder(document: Document, plan: TranslationSectionPlan): HTMLElement {
   const placeholder = document.createElement("span");
   placeholder.className = "hnr-translation-placeholder";
   placeholder.setAttribute("role", "status");
   placeholder.setAttribute("aria-label", "正在加载译文");
+  const lines = placeholderLines(plan);
+  for (let index = 0; index < lines; index++) {
+    const line = document.createElement('span');
+    line.setAttribute('aria-hidden', 'true'); placeholder.append(line);
+  }
   return placeholder;
 }
 
@@ -137,16 +147,37 @@ function translationFailurePlaceholder(document: Document): HTMLElement {
   return failure;
 }
 
-function applyTranslationVisualState(
+export function applyTranslationVisualState(
   target: Element,
-  index: number,
+  plan: TranslationSectionPlan,
   visualState?: TranslationSectionVisualState,
 ): void {
+  const { index } = plan;
+  target.classList.remove('hnr-translation-section', 'is-loading', 'is-streaming', 'is-failed');
   if (!visualState?.pending.has(index)) return;
   target.classList.add("hnr-translation-section");
-  if (visualState.failed.has(index)) target.classList.add("is-failed");
-  else if (visualState.streaming.has(index)) target.classList.add("is-streaming");
-  else target.classList.add("is-loading");
+  if (visualState.failed.has(index)) {
+    target.classList.add("is-failed");
+    target.removeAttribute('data-ft-translation-lines');
+  } else if (visualState.streaming.has(index)) target.classList.add("is-streaming");
+  else {
+    target.classList.add("is-loading");
+    if (target.firstElementChild?.classList.contains('hnr-translation-placeholder')) {
+      target.setAttribute('data-ft-translation-lines', String(placeholderLines(plan)));
+    }
+  }
+}
+
+export function showTranslationResult(target: Element, fragment: DocumentFragment): void {
+  const hadPlaceholder = target.firstElementChild?.classList.contains('hnr-translation-placeholder');
+  // One fade for the first text, including non-streaming providers. Later chunks
+  // and restored views keep their normal opacity and need no animation callback.
+  const animate = hadPlaceholder && target.isConnected && !target.closest('[aria-hidden="true"],[hidden]')
+    && typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: no-preference)').matches
+    && typeof target.animate === 'function';
+  const opacity = animate ? Number(getComputedStyle(target).opacity || 1) : 1;
+  target.replaceChildren(fragment);
+  if (animate) target.animate([{ opacity: opacity * .7 }, { opacity }], { duration: 140, easing: 'ease-out' });
 }
 
 /** Keep section nodes and pending placeholders stable as other sections change. */
@@ -170,12 +201,11 @@ export class TranslationSectionsRenderer {
       if (section.stamp === stamp) continue;
       const fragment = translation === undefined ? null : renderTranslationText(source, translation, state.streaming.has(plan.index));
       if (translation !== undefined && !fragment) continue;
-      if (fragment) target.replaceChildren(fragment);
+      if (fragment) showTranslationResult(target, fragment);
       else if (state.pending.has(plan.index)) target.replaceChildren(state.failed.has(plan.index)
-        ? translationFailurePlaceholder(source.ownerDocument) : translationLoadingPlaceholder(source.ownerDocument));
+        ? translationFailurePlaceholder(source.ownerDocument) : translationLoadingPlaceholder(source.ownerDocument, plan));
       else target.replaceChildren(...source.cloneNode(true).childNodes);
-      target.classList.remove('hnr-translation-section', 'is-loading', 'is-streaming', 'is-failed');
-      applyTranslationVisualState(target, plan.index, state);
+      applyTranslationVisualState(target, plan, state);
       section.stamp = stamp;
     }
   }
@@ -198,14 +228,14 @@ export function renderTranslationSections(
     if (translation === undefined) target.replaceChildren(
       visualState?.failed.has(index)
         ? translationFailurePlaceholder(node.ownerDocument)
-        : translationLoadingPlaceholder(node.ownerDocument),
+        : translationLoadingPlaceholder(node.ownerDocument, plan),
     );
     else {
       const fragment = renderTranslationText(source, translation, visualState?.streaming?.has(index));
       if (!fragment) return null;
       target.replaceChildren(fragment);
     }
-    applyTranslationVisualState(target, index, visualState);
+    applyTranslationVisualState(target, plan, visualState);
   }
   const output = node.ownerDocument.createDocumentFragment();
   output.append(...clone.childNodes);
@@ -234,32 +264,32 @@ export function renderBilingualSections(
     if (translation === undefined) translatedSection.append(
       visualState?.failed.has(0)
         ? translationFailurePlaceholder(node.ownerDocument)
-        : translationLoadingPlaceholder(node.ownerDocument),
+        : translationLoadingPlaceholder(node.ownerDocument, plans[0]),
     );
     else {
       const translated = renderTranslationText(node, translation);
       if (!translated) return null;
       translatedSection.append(translated);
     }
-    applyTranslationVisualState(translatedSection, 0, visualState);
+    applyTranslationVisualState(translatedSection, plans[0], visualState);
     output.append(originalSection, translatedSection);
     return output;
   }
-  const jobs: ({ readonly index: number; readonly target: Element; readonly translated: Node } | null | undefined)[] = plans.map((plan) => {
+  const jobs: ({ readonly plan: TranslationSectionPlan; readonly target: Element; readonly translated: Node } | null | undefined)[] = plans.map((plan) => {
     const translation = translations.get(plan.index);
     if (translation === undefined && !visualState?.pending.has(plan.index)) return undefined;
     const source = nodeAtPath(node, plan.path);
     const target = nodeAtPath(clone, plan.path);
     if (!source || !target) return null;
     if (translation === undefined) return {
-      index: plan.index,
+      plan,
       target,
       translated: visualState?.failed.has(plan.index)
         ? translationFailurePlaceholder(node.ownerDocument)
-        : translationLoadingPlaceholder(node.ownerDocument),
+        : translationLoadingPlaceholder(node.ownerDocument, plan),
     };
     const translated = renderTranslationText(source, translation);
-    return translated ? { index: plan.index, target, translated } : null;
+    return translated ? { plan, target, translated } : null;
   });
   if (jobs.some((job) => job === null)) return null;
   for (const job of jobs) {
@@ -271,7 +301,7 @@ export function renderBilingualSections(
     translatedSection.classList.remove("hnr-bilingual-original-section");
     translatedSection.classList.add("hnr-bilingual-translation-section");
     translatedSection.append(job.translated);
-    applyTranslationVisualState(translatedSection, job.index, visualState);
+    applyTranslationVisualState(translatedSection, job.plan, visualState);
     job.target.after(translatedSection);
   }
   output.append(...clone.childNodes);

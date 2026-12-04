@@ -201,13 +201,13 @@ describe('viewport translation lifecycle', () => {
     roots.forEach((root, index) => { root.getBoundingClientRect = () => ({ x: 0, y: 20 + index * 200, top: 20 + index * 200, bottom: 80 + index * 200, left: 0, right: 300, width: 300, height: 60, toJSON: () => ({}) }); });
     let completeFirst: ((value: string) => void) | undefined; let completeSecond: ((value: string) => void) | undefined;
     const translate = vi.spyOn(service, 'section').mockImplementationOnce(() => new Promise(resolve => { completeFirst = resolve; })).mockImplementationOnce(() => new Promise(resolve => { completeSecond = resolve; }));
-    const foreground = vi.spyOn(service, 'setForeground');
+    const foreground = vi.spyOn(service, 'setViewport');
     runtime = new RedditRuntime({ ...service.settings, vocabulary: false }, service);
     await settle();
-    expect(foreground).toHaveBeenLastCalledWith(translate.mock.calls[0]?.[1]);
+    expect(foreground).toHaveBeenLastCalledWith([translate.mock.calls[0]?.[1], translate.mock.calls[1]?.[1]]);
     completeFirst?.('第一条译文'); await settle();
-    expect(foreground).toHaveBeenLastCalledWith(translate.mock.calls[1]?.[1]);
-    completeSecond?.('第二条译文'); await settle(); expect(foreground).toHaveBeenLastCalledWith(undefined);
+    expect(foreground).toHaveBeenLastCalledWith([translate.mock.calls[1]?.[1]]);
+    completeSecond?.('第二条译文'); await settle(); expect(foreground).toHaveBeenLastCalledWith([]);
   });
   it('starts already visible text on the next task without an observer callback', async () => {
     vi.spyOn(title(), 'getBoundingClientRect').mockReturnValue({ x: 0, y: 20, top: 20, bottom: 60, left: 0, right: 300, width: 300, height: 40, toJSON: () => ({}) });
@@ -534,6 +534,46 @@ it('reattaches a completed X feed subtree without removing its translated nodes'
   expect([...article.querySelectorAll('[data-ft-owned="translation"]')]).toEqual(boxes);
   document.body.append(article); route.href = 'https://x.com/home'; window.dispatchEvent(new PopStateEvent('popstate')); await settle();
   expect([...article.querySelectorAll('[data-ft-owned="translation"]')]).toEqual(boxes); expect(translate).toHaveBeenCalledOnce();
+});
+
+it('restores rendered paragraphs and CET6 nodes before scroll idle when X remounts the feed', async () => {
+  const route = { hostname: 'x.com', href: 'https://x.com/home', pathname: '/home' }; vi.stubGlobal('location', route);
+  const feed = '<main data-testid="primaryColumn"><article data-testid="tweet"><a href="/user/status/123"><time>Now</time></a><div data-testid="tweetText">A substantial meal.\n\nAnother paragraph.</div></article></main>';
+  document.body.innerHTML = feed;
+  const original = document.querySelector('[data-testid="tweetText"]'); if (!original) throw new Error('Missing tweet');
+  const translate = vi.spyOn(service, 'section').mockResolvedValueOnce('一顿丰盛的饭。').mockResolvedValueOnce('另一段内容。');
+  const words = vi.spyOn(vocabulary, 'collectVocabulary').mockResolvedValue([
+    { word: 'substantial', ipa: '', meaning: '丰盛', example: 'A substantial meal.', level: 'CET6', translatedTerm: '丰盛' },
+  ]);
+  runtime = new RedditRuntime({ ...service.settings, vocabulary: true }, service);
+  Observer.instances[0]?.emit(original); await vi.advanceTimersByTimeAsync(500);
+  const boxes = [...document.querySelectorAll('[data-ft-owned="translation"]')];
+  const translatedMark = document.querySelector('[data-ft-owned="translation"] [data-ft-word]');
+  const learning = document.querySelector('[data-ft-owned="learning"]');
+  const card = learning?.shadowRoot?.querySelector('.word-row');
+  expect(boxes).toHaveLength(3); expect(translatedMark).not.toBeNull(); expect(card).toBeTruthy();
+
+  route.pathname = '/user/status/123'; route.href = `https://x.com${route.pathname}`;
+  document.body.replaceChildren(); window.dispatchEvent(new PopStateEvent('popstate')); await settle();
+  await vi.advanceTimersByTimeAsync(61000);
+  const cacheRead = vi.spyOn(service.cache, 'get'); const cacheScan = vi.spyOn(service.cache, 'matching');
+  window.dispatchEvent(new TouchEvent('touchstart'));
+  route.pathname = '/home'; route.href = 'https://x.com/home';
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  document.body.innerHTML = feed;
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const returned = document.querySelector('[data-testid="tweetText"]');
+  expect(returned).not.toBe(original);
+  [...document.querySelectorAll('[data-ft-owned="translation"]')].forEach((box, index) => expect(box).toBe(boxes[index]));
+  expect(document.querySelectorAll('[data-ft-owned="translation"]')).toHaveLength(boxes.length);
+  expect(returned?.querySelector('[data-ft-word]')?.textContent).toBe('substantial');
+  expect(document.querySelector('[data-ft-owned="translation"] [data-ft-word]')).toBe(translatedMark);
+  expect(document.querySelector('[data-ft-owned="learning"]')).toBe(learning);
+  expect(learning?.shadowRoot?.querySelector('.word-row')).toBe(card);
+  expect(translate).toHaveBeenCalledTimes(2); expect(words).toHaveBeenCalledOnce();
+  expect(cacheRead).not.toHaveBeenCalled(); expect(cacheScan).not.toHaveBeenCalled();
 });
 
 it.each(['/home', '/user/status/111'])('keeps partial translations and vocabulary mounted while returning to %s before the background is unhidden', async pathname => {

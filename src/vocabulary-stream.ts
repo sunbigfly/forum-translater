@@ -1,5 +1,6 @@
 import { decodeResponse, ResponseStreamDecoder } from './translation/ai';
 import { measureRequest } from './translation/metrics';
+import { TranslationRateLimitError } from './translation/retry';
 
 // Only publish complete array entries; braces inside JSON strings are ordinary text.
 export function completedVocabularyEntries(text: string): unknown[] {
@@ -58,6 +59,7 @@ export function requestVocabularyText(url: string, signal: AbortSignal, body: un
     };
     const complete = (response: GmResponse): void => {
       if (settled) return;
+      if (response.status === 429) { finish(new TranslationRateLimitError('词汇服务 HTTP 429', response.responseHeaders)); return; }
       if (response.status < 200 || response.status >= 300) { finish(new Error(`词汇服务 HTTP ${response.status}`)); return; }
       try {
         const isStream = /^\s*(?:event:|data:|:)/.test(response.responseText);

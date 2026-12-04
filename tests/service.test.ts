@@ -55,7 +55,7 @@ describe('translation gateway and cache', () => {
     const finish: ((text: string) => void)[] = [];
     vi.spyOn(service.worker.batcher, 'request').mockImplementation(() => new Promise(resolve => { finish.push(resolve); }));
     const partial = vi.fn();
-    const result = service.section(`${'A'.repeat(6000)}${'B'.repeat(10)}`, 'post', 'visible', new AbortController().signal, partial);
+    const result = service.section(`${'A'.repeat(2400)}${'B'.repeat(10)}`, 'post', 'visible', new AbortController().signal, partial);
     await vi.waitFor(() => expect(finish).toHaveLength(2));
     finish[1]?.('后段'); await Promise.resolve();
     expect(partial).not.toHaveBeenCalledWith('后段');
@@ -91,6 +91,29 @@ describe('translation gateway and cache', () => {
     await expect(next).resolves.toBe('你好世界');
     await expect(service.section('Hello world', 'third-node', 'visible', new AbortController().signal)).resolves.toBe('你好世界');
     expect(request).toHaveBeenCalledOnce(); expect(partial).not.toHaveBeenCalled();
+  });
+  it('drops an unstarted AI prefetch when its last subscriber leaves', async () => {
+    service.destroy();
+    service = new TranslationService({ ...DEFAULTS, provider: 'ai', ai: { ...DEFAULTS.ai, baseUrl: 'https://example.com/v1', apiKey: 'test-only', model: 'test' } }, new TranslationCache());
+    const transport = vi.fn();
+    vi.stubGlobal('GM_xmlhttpRequest', transport);
+    const batcher = service.worker.batcher;
+    const request = batcher.request.bind(batcher);
+    let submitted!: () => void;
+    const enqueued = new Promise<void>(resolve => { submitted = resolve; });
+    vi.spyOn(batcher, 'request').mockImplementation((...args) => {
+      const pending = request(...args);
+      submitted();
+      return pending;
+    });
+    const controller = new AbortController();
+    const pending = service.section('Prefetched paragraph', 'old-node', 'prefetch', controller.signal);
+    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await enqueued;
+    controller.abort(); service.release('old-node');
+    await rejected;
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(transport).not.toHaveBeenCalled();
   });
   it('deduplicates identical work across owners and reuses persisted cache', async () => {
     const request = vi.fn((options: Parameters<typeof GM_xmlhttpRequest>[0]) => {

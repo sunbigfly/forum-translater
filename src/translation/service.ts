@@ -59,12 +59,16 @@ export class TranslationService {
   private vocabulary: CombinedVocabulary;
   hasVocabulary(source: string): boolean { return this.vocabulary.hasPost(source); }
   watchVocabulary(source: string, callback: (words: VocabularyWord[]) => void): () => void { return this.vocabulary.watch(source, callback); }
-  private aiInflight = new Map<string, { controller: AbortController; promise: Promise<string>; partial?: string }>();
+  private aiInflight = new Map<string, { controller: AbortController; promise: Promise<string>; subscribers: number; partial?: string }>();
   private vocabularyInflight = new Map<string, { controller: AbortController; promise: Promise<void> }>();
   private vocabularyPrefixes = new Map<string, TranslationRequestPrefix>();
-  private foregroundOwner: string | undefined;
+  private viewportOwners: readonly string[] = [];
   private ownerSubmission = new Map<string, Promise<void>>();
-  setForeground(owner?: string): void { this.foregroundOwner = owner; this.worker.batcher.setForeground(owner ? this.pendingKeys.get(owner) ?? [] : []); }
+  setViewport(owners: readonly string[], nearby: readonly string[] = []): void {
+    this.viewportOwners = owners;
+    if (this.settings.provider === 'ai') this.worker.batcher.setViewport(owners, nearby);
+    else this.tasks.setForeground(new Set(owners.flatMap(owner => [...(this.pendingKeys.get(owner) ?? [])])));
+  }
   private partialListeners = new Map<string, Set<(text: string) => void>>();
   worker: TranslationWorkerController;
   get tasks(): TranslationWorkerController['tasks'] { return this.worker.tasks; }
@@ -116,7 +120,7 @@ export class TranslationService {
     } finally { release?.(); metric.finish(success); }
   }
   private async translateSection(text: string, owner: string, priority: TranslationTaskPriority, signal: AbortSignal, onPartial?: (text: string) => void, context?: TranslationContext, submitted?: () => void): Promise<string> {
-    const chunks = this.worker.preprocess(text, this.settings.provider === 'ai');
+    const chunks = this.worker.preprocess(text, this.settings.provider === 'ai', (context?.index ?? 0) === 0);
     if (chunks.length > 1) {
       const values = Array<string | undefined>(chunks.length);
       const partials = Array<string | undefined>(chunks.length);
@@ -168,7 +172,7 @@ export class TranslationService {
       let keys = this.pendingKeys.get(owner);
       if (!keys) { keys = new Set(); this.pendingKeys.set(owner, keys); }
       keys.add(key);
-      if (this.foregroundOwner === owner) this.setForeground(owner);
+      if (!ai && this.viewportOwners.includes(owner)) this.setViewport(this.viewportOwners);
       const listener = (partial: string): void => { if (!signal.aborted) onPartial?.(values.join('') + partial); };
       let listeners = this.partialListeners.get(key);
       if (!listeners) { listeners = new Set(); this.partialListeners.set(key, listeners); }
@@ -191,17 +195,33 @@ export class TranslationService {
               })
               .then(value => { controller.signal.throwIfAborted(); const translated = this.worker.format(source, value); this.cache.set(key, translated); return translated; })
               .finally(() => { if (this.aiInflight.get(key)?.controller === controller) this.aiInflight.delete(key); });
-            inflight = { controller, promise }; this.aiInflight.set(key, inflight);
+            inflight = { controller, promise, subscribers: 0 }; this.aiInflight.set(key, inflight);
           } else {
             if (priority === 'visible' || priority === 'interactive') this.worker.batcher.promote(key, priority);
             // A remounted view should not wait for the next token or vocabulary tail.
             if (inflight.partial !== undefined) listener(inflight.partial);
           }
           submitted?.();
+          const request = inflight;
           const translated = await new Promise<string>((resolve, reject) => {
-            const abort = (): void => reject(new DOMException('已取消', 'AbortError'));
+            request.subscribers++;
+            let attached = true;
+            const detach = (): boolean => {
+              if (!attached) return false;
+              attached = false; request.subscribers--;
+              signal.removeEventListener('abort', abort);
+              return true;
+            };
+            const abort = (): void => {
+              if (!detach()) return;
+              reject(new DOMException('已取消', 'AbortError'));
+              if (!request.subscribers && !this.worker.batcher.hasRunningForeground(key)) {
+                if (this.aiInflight.get(key) === request) this.aiInflight.delete(key);
+                request.controller.abort();
+              }
+            };
             signal.addEventListener('abort', abort, { once: true });
-            inflight.promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+            void request.promise.then(value => { if (detach()) resolve(value); }, error => { if (detach()) reject(error); });
             if (signal.aborted) abort();
           });
           signal.throwIfAborted(); values.push(translated); continue;
@@ -242,6 +262,6 @@ export class TranslationService {
       .finally(() => { if (this.vocabularyInflight.get(post)?.controller === controller) this.vocabularyInflight.delete(post); });
     this.vocabularyInflight.set(post, { controller, promise });
   }
-  destroy(): void { for (const entry of this.aiInflight.values()) entry.controller.abort(); this.aiInflight.clear(); for (const entry of this.vocabularyInflight.values()) entry.controller.abort(); this.vocabularyInflight.clear(); this.vocabularyPrefixes.clear(); this.ownerSubmission.clear(); this.worker.destroy(); this.partialListeners.clear(); this.vocabulary.clearListeners(); this.priorities.clear(); this.pendingKeys.clear(); this.foregroundOwner = undefined; this.cache.flush(); }
+  destroy(): void { for (const entry of this.aiInflight.values()) entry.controller.abort(); this.aiInflight.clear(); for (const entry of this.vocabularyInflight.values()) entry.controller.abort(); this.vocabularyInflight.clear(); this.vocabularyPrefixes.clear(); this.ownerSubmission.clear(); this.worker.destroy(); this.partialListeners.clear(); this.vocabulary.clearListeners(); this.priorities.clear(); this.pendingKeys.clear(); this.viewportOwners = []; this.cache.flush(); }
   resetPending(): void { this.destroy(); this.worker = new TranslationWorkerController(this.settings.ai); }
 }

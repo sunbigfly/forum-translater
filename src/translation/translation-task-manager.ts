@@ -1,4 +1,5 @@
 import { measureRequest } from './metrics';
+import { TranslationRateLimitError } from './retry';
 export type TranslationTaskPriority = "visible-batch" | "interactive" | "visible" | "prefetch";
 
 export const TRANSLATION_MAX_CONCURRENT = 6;
@@ -69,6 +70,7 @@ function abortableDelay(milliseconds: number, signal: AbortSignal): Promise<void
 
 class TranslationQuotaGate {
   readonly #records = new Map<string, QuotaRecord[]>();
+  readonly #cooldowns = new Map<string, number>();
   constructor(
     readonly now: () => number = Date.now,
     readonly delay: (milliseconds: number, signal: AbortSignal) => Promise<void> = abortableDelay,
@@ -82,23 +84,28 @@ class TranslationQuotaGate {
   ): number {
     const rpm = Math.max(0, Math.floor(quota?.requestsPerMinute ?? 0));
     const tpm = Math.max(0, Math.floor(quota?.tokensPerMinute ?? 0));
-    if (rpm === 0 && tpm === 0) return 0;
       const now = this.now();
+    const cooldown = this.#cooldowns.get(serviceKey) ?? 0;
+    if (cooldown > now) return cooldown - now;
+    if (cooldown) this.#cooldowns.delete(serviceKey);
+    if (rpm === 0 && tpm === 0) return 0;
       const records = (this.#records.get(serviceKey) ?? []).filter((record) => now - record.startedAt < 60_000);
       this.#records.set(serviceKey, records);
-      const requestLimit = rpm === 0 ? Number.POSITIVE_INFINITY : priority === "prefetch" ? Math.max(1, rpm - 1) : rpm;
-      const tokenLimit = tpm === 0 ? Number.POSITIVE_INFINITY : priority === "prefetch" ? Math.max(1, Math.floor(tpm * 0.8)) : tpm;
-      const tokenCost = Math.max(1, Math.min(estimatedTokens, tokenLimit));
-      const usedTokens = records.reduce((sum, record) => sum + record.tokens, 0);
-      if (records.length < requestLimit && usedTokens + tokenCost <= tokenLimit) {
-        records.push({ startedAt: now, tokens: tokenCost });
-        return 0;
-      }
-      const next = records.length > 0 ? Math.min(...records.map((record) => record.startedAt + 60_000)) : now + 60_000;
-      return Math.max(50, next - now + 1);
+    const requestLimit = rpm === 0 ? Number.POSITIVE_INFINITY : priority === "prefetch" ? Math.max(1, rpm - 1) : rpm;
+    const tokenLimit = tpm === 0 ? Number.POSITIVE_INFINITY : priority === "prefetch" ? Math.max(estimatedTokens, Math.floor(tpm * 0.8)) : tpm;
+    const usedTokens = records.reduce((sum, record) => sum + record.tokens, 0);
+    if (records.length < requestLimit && usedTokens + estimatedTokens <= tokenLimit) {
+      records.push({ startedAt: now, tokens: estimatedTokens });
+      return 0;
+    }
+    const next = records.length > 0 ? Math.min(...records.map((record) => record.startedAt + 60_000)) : now + 60_000;
+    return Math.max(50, next - now + 1);
   }
 
-  clear(): void { this.#records.clear(); }
+  defer(serviceKey: string, milliseconds: number): void {
+    this.#cooldowns.set(serviceKey, Math.max(this.#cooldowns.get(serviceKey) ?? 0, this.now() + milliseconds));
+  }
+  clear(): void { this.#records.clear(); this.#cooldowns.clear(); }
 }
 
 /**
@@ -164,6 +171,9 @@ export class TranslationTaskManager {
       this.#promoteEntry(existing, options.priority);
       return this.#subscribe(existing, options.signal);
     }
+    const estimatedTokens = Math.max(1, options.estimatedTokens ?? 1);
+    const tokenLimit = options.quota?.tokensPerMinute ?? 0;
+    if (tokenLimit > 0 && estimatedTokens > tokenLimit) return Promise.reject(new Error(`预计需要 ${estimatedTokens} Token，超过每分钟上限 ${tokenLimit}`));
 
     let resolve!: (value: T) => void;
     let reject!: (reason: Error) => void;
@@ -175,7 +185,7 @@ export class TranslationTaskManager {
       key,
       serviceKey: options.serviceKey.trim(),
       quota: options.quota,
-      estimatedTokens: Math.max(1, options.estimatedTokens ?? 1),
+      estimatedTokens,
       priority: options.priority,
       sequence: this.#sequence,
       queued: measureRequest('queue', { priority: options.priority, category: key.startsWith('vocabulary:') ? 'vocabulary' : 'translation' }),
@@ -207,8 +217,10 @@ export class TranslationTaskManager {
   snapshot(): { readonly active: number; readonly queued: number } {
     return Object.freeze({ active: this.#activeCount, queued: this.#queue.length });
   }
-  private foregroundKeys = new Set<string>();
-  setForeground(keys: Iterable<string>): void { this.foregroundKeys = new Set(keys); this.#sortQueue(); }
+  private foregroundOrder = new Map<string, number>();
+  setForeground(keys: Iterable<string>): void {
+    this.foregroundOrder = new Map([...keys].map((key, index) => [key, index]));
+  }
   deprioritize(key: string): void {
     const entry = this.#entries.get(key);
     if (!entry || entry.started || entry.settled) return;
@@ -279,7 +291,9 @@ export class TranslationTaskManager {
   }
 
   #sortQueue(): void {
-    this.#queue.sort((left, right) => Number(right.priority === 'interactive') - Number(left.priority === 'interactive') || Number(this.foregroundKeys.has(right.key)) - Number(this.foregroundKeys.has(left.key)) || PRIORITY_ORDER[left.priority] - PRIORITY_ORDER[right.priority] || left.sequence - right.sequence);
+    this.#queue.sort((left, right) => PRIORITY_ORDER[left.priority] - PRIORITY_ORDER[right.priority]
+      || (this.foregroundOrder.get(left.key) ?? Number.MAX_SAFE_INTEGER) - (this.foregroundOrder.get(right.key) ?? Number.MAX_SAFE_INTEGER)
+      || left.sequence - right.sequence);
   }
 
   #drain(): void {
@@ -287,13 +301,16 @@ export class TranslationTaskManager {
     while (!this.#destroyed && this.#activeCount < this.#maxConcurrent) {
       this.#sortQueue();
       let wait = Infinity;
+      const blockedServices = new Set<string>();
       const nextIndex = this.#queue.findIndex((entry) => {
         if (this.#preparing > 0 && entry.key.startsWith('vocabulary:')) return false;
         if (entry.priority === 'prefetch' && entry.key.startsWith('vocabulary:') && [...this.#entries.values()].some(active => active.started && !active.settled && active.countedAsPrefetch && active.key.startsWith('vocabulary:'))) return false;
         if (entry.key.startsWith('vocabulary:') && this.#activeVocabularyCount >= this.#maxVocabularyConcurrent) return false;
         if (entry.priority === "prefetch" && (this.#preparing > 0 || this.#activePrefetchCount >= this.#maxPrefetchConcurrent)) return false;
+        if (blockedServices.has(entry.serviceKey)) return false;
         const delay = this.#quota.tryAcquire(entry.serviceKey, entry.quota, entry.estimatedTokens, entry.priority);
         if (!delay) return true;
+        blockedServices.add(entry.serviceKey);
         wait = Math.min(wait, delay); return false;
       });
       if (nextIndex < 0) {
@@ -324,6 +341,7 @@ export class TranslationTaskManager {
       const value = await Promise.race([operation, aborted]);
       this.#settle(entry, true, value);
     } catch (error) {
+      if (error instanceof TranslationRateLimitError) this.#quota.defer(entry.serviceKey, error.retryAfterMs);
       this.#settle(entry, false, error);
     } finally {
       this.#activeCount = Math.max(0, this.#activeCount - 1);

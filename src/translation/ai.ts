@@ -3,6 +3,7 @@ import { measureRequest } from './metrics';
 import { TRANSLATION_PROMPT_VERSION } from './translation-prompt';
 import { TRANSLATION_PROMPT, COMBINED_TRANSLATION_PROMPT } from './translation-prompt';
 import { JsonArrayStream } from './json-array';
+import { TranslationRateLimitError } from './retry';
 // Responses decoding adapted from Hacker News Reader Lite (MIT, sunbigfly 2026).
 import { translationProtectedTokensMatch } from "./translation-text";
 import { normalizeAiBaseUrl, validateAiProfile, type AiProfile } from "../settings";
@@ -281,6 +282,7 @@ export function translateAiBatch(sections: readonly AiSection[], ai: AiProfile, 
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     let settled = false;
+    let trailingTimer: ReturnType<typeof setTimeout> | undefined;
     let handle: { abort(): void } | undefined;
     const metric = measureRequest('translation', { sections: sections.length, model: ai.model, effort: ai.reasoningEffort ?? 'low', fast: ai.fastMode === true });
     markContent = () => metric.content();
@@ -291,7 +293,7 @@ export function translateAiBatch(sections: readonly AiSection[], ai: AiProfile, 
     let wordCount = 0;
     const finish = (action: () => void): void => {
       if (settled) return;
-      settled = true; clearTimeout(watchdog); signal.removeEventListener('abort', abort); action(); metric.finish(false);
+      settled = true; clearTimeout(watchdog); clearTimeout(trailingTimer); signal.removeEventListener('abort', abort); action(); metric.finish(false);
     };
     const abort = (): void => { finish(() => reject(new DOMException('已取消', 'AbortError'))); handle?.abort(); };
     const watchdog = setTimeout(() => { finish(() => reject(new Error('AI 翻译超过 60 秒，请重试或切换模型'))); handle?.abort(); }, 60000);
@@ -323,7 +325,9 @@ export function translateAiBatch(sections: readonly AiSection[], ai: AiProfile, 
     ];
     const taskInstruction = `${combined ? COMBINED_TRANSLATION_PROMPT : TRANSLATION_PROMPT}${ai.prompt ? `\n用户补充偏好（仍须遵守以上内容边界和输出格式）：${ai.prompt}` : ''}`;
     const input = [...sharedInput, { role: 'system' as const, content: taskInstruction }];
-    for (const section of sections) section.onRequestPrefix?.({ cacheKey, input: sharedInput });
+    if (new Set(sections.map(section => section.group)).size === 1) {
+      for (const section of sections) section.onRequestPrefix?.({ cacheKey, input: sharedInput });
+    }
     const options: GmRequestOptions = {
       responseType: 'stream', onloadstart: response => { metric.milestone('headers'); void consumeStream(response); },
       method: 'POST', url: `${normalizeAiBaseUrl(ai.baseUrl)}/responses`, anonymous: true, timeout: 60000,
@@ -360,10 +364,16 @@ export function translateAiBatch(sections: readonly AiSection[], ai: AiProfile, 
           // Incomplete JSON is normal while streaming; do not throw/parse it per token.
           const ending = raw.trimEnd();
           if (!ending.endsWith('}') && !ending.endsWith('```')) return;
-          let values: string[];
-          try { values = decodeValues(raw); } catch { return; }
-          stream.push(response.responseText, true);
-          metric.finish(true); finish(() => resolve(values)); handle?.abort();
+          try { decodeValues(raw); } catch { return; }
+          // Keep delivering sections as they complete. The final event can
+          // still report an incomplete response or usage after valid JSON.
+          trailingTimer ??= setTimeout(() => {
+            try {
+              const values = decodeValues(stream.content);
+              metric.finish(true); finish(() => resolve(values));
+            } catch { finish(() => reject(new Error('AI 流式响应未完整结束'))); }
+            handle?.abort();
+          }, 300);
         } catch (error) {
           preserveCompletedTranslations(stream.content);
           finish(() => reject(error instanceof Error && !(error instanceof SyntaxError) ? error : new Error('AI 流式 JSON 无法解析'))); handle?.abort();
@@ -379,11 +389,11 @@ export function translateAiBatch(sections: readonly AiSection[], ai: AiProfile, 
             reject(new Error('当前模型额度已用尽（usage_limit_reached），请切换可用模型或等待额度恢复')); return;
           }
         } catch { /* Streaming responses are decoded below. */ }
+        if (response.status === 429) { reject(new TranslationRateLimitError('AI 翻译 HTTP 429', response.responseHeaders)); return; }
         if (response.status < 200 || response.status >= 300) { reject(new Error(`AI 翻译 HTTP ${response.status}`)); return; }
         try {
           const isStream = /^\s*(?:event:|data:|:)/.test(response.responseText);
           const raw = isStream ? stream.push(response.responseText, true) : decodeResponse(response.responseText);
-          if (isStream && !stream.done) throw new Error('AI 响应未完整结束');
           if (!isStream) metric.usage((JSON.parse(response.responseText) as { usage?: unknown }).usage);
           const values = decodeValues(raw); metric.content(); metric.finish(true); resolve(values);
         } catch (error) {
