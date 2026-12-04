@@ -264,6 +264,33 @@ describe('viewport translation lifecycle', () => {
     expect(element.outerHTML).toBe(before); expect(translate).toHaveBeenCalledTimes(1);
     await settle(); expect(translate).toHaveBeenCalledTimes(1);
   });
+  it('caps both prefetch margins to three screen heights and drops queued work when the window shrinks', async () => {
+    vi.stubGlobal('innerHeight', 600);
+    service.destroy();
+    service = new TranslationService({ ...DEFAULTS, provider: 'ai' }, new TranslationCache());
+    const element = title();
+    element.getBoundingClientRect = () => ({ x: 0, y: 1500, top: 1500, bottom: 1550, left: 0, right: 300, width: 300, height: 50, toJSON: () => ({}) });
+    const translate = vi.spyOn(service, 'section').mockImplementation(() => new Promise<string>(() => {}));
+    runtime = new RedditRuntime(service.settings, service);
+    const previous = Observer.instances[0];
+    expect(previous?.options?.rootMargin).toBe('600px 0px 1200px 0px');
+    previous?.emit(element);
+    await settle();
+    expect(translate.mock.calls[0]?.[2]).toBe('prefetch');
+    const signal = translate.mock.calls[0]?.[3];
+    expect(signal?.aborted).toBe(false);
+
+    vi.stubGlobal('innerHeight', 300);
+    window.dispatchEvent(new Event('resize'));
+    const current = Observer.instances.at(-1);
+    expect(current?.options?.rootMargin).toBe('300px 0px 600px 0px');
+    expect(current?.targets.has(element)).toBe(true);
+    expect(previous?.targets.size).toBe(0);
+    expect(signal?.aborted).toBe(true);
+    previous?.emit(element);
+    await settle();
+    expect(translate).toHaveBeenCalledOnce();
+  });
   it('discovers added comments and excludes disabled types', async () => {
     const translate = vi.spyOn(service, 'section').mockResolvedValue('译文');
     runtime = new RedditRuntime({ ...service.settings, title: false }, service);

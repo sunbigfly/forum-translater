@@ -14,7 +14,7 @@ import { TRANSLATION_PROMPT_VERSION } from './translation/translation-prompt';
 import { isOwnedMutation } from './dom-mutations';
 interface Entry {
   element: HTMLElement; kind: Kind; box: HTMLDivElement | null; controller: AbortController | null;
-  near: boolean; visible: boolean; state: 'idle' | 'loading' | 'done' | 'error';
+  near: boolean; visible: boolean; interactive?: boolean; state: 'idle' | 'loading' | 'done' | 'error';
   signature: string; sourceSignature: string | null; identity: string; owner: string; completed: Map<number, string>; inlineBoxes: HTMLDivElement[]; originals: OriginalVisibility; learning: ReturnType<typeof mountVocabulary> | null;
   route: string; restoreView?: (element: HTMLElement) => boolean;
 }
@@ -52,12 +52,20 @@ function matchTextStyle(target: HTMLElement, source: Element): void {
     if (value) target.style.setProperty(property, value);
   }
 }
+function prefetchRange(settings: Pick<Settings, 'before' | 'after'>): { before: number; after: number } {
+  const configured = settings.before + settings.after;
+  const limit = Math.floor(innerHeight * 3);
+  if (configured <= limit) return { before: settings.before, after: settings.after };
+  const scale = limit / configured;
+  return { before: Math.floor(settings.before * scale), after: Math.floor(settings.after * scale) };
+}
 export class RedditRuntime {
   private entries = new Map<HTMLElement, Entry>();
   private longPosts = new XLongPosts(remainder => this.onLongPostExpanded(remainder));
   private detached = new Map<Entry, number>();
   private completedParagraphs = new Map<string, string>();
   private nearObserver: IntersectionObserver;
+  private nearRange: ReturnType<typeof prefetchRange>;
   private visibleObserver: IntersectionObserver;
   private mutations: MutationObserver;
   private roots = new Set<ParentNode>();
@@ -84,26 +92,17 @@ export class RedditRuntime {
   }
   constructor(readonly settings: Settings, readonly service: TranslationService) {
     this.translationOnly = settings.translationOnly;
-    this.nearObserver = new IntersectionObserver(changes => {
-      for (const change of changes) {
-        const entry = this.entries.get(change.target as HTMLElement);
-        if (!entry || isXPostBackground(entry.element)) continue;
-        const wasNear = entry.near;
-        entry.near = change.isIntersecting;
-        if (entry.near) this.start(entry);
-        else if (wasNear && !entry.visible && entry.state === 'loading' && this.settings.provider === 'ai') this.cancel(entry);
-      }
-      if (this.settings.provider === 'ai') this.updateForeground();
-    }, { rootMargin: `${settings.before}px 0px ${settings.after}px 0px` });
+    this.nearRange = prefetchRange(settings);
+    this.nearObserver = this.observeNear();
     this.visibleObserver = new IntersectionObserver(changes => {
       for (const change of changes) {
         const entry = this.entries.get(change.target as HTMLElement);
         if (!entry || isXPostBackground(entry.element)) continue;
         entry.visible = change.isIntersecting;
         if (entry.visible) { this.service.promote(entry.owner, 'visible'); this.start(entry); }
-        else {
+        else if (!entry.interactive) {
           this.service.deprioritize(entry.owner);
-          if (!entry.near && entry.state === 'loading' && this.settings.provider === 'ai') this.cancel(entry);
+          this.cancelDistantPrefetch(entry);
         }
       }
       this.updateForeground();
@@ -115,8 +114,47 @@ export class RedditRuntime {
     document.addEventListener('click', this.onCommentExpansion, true);
     document.addEventListener('toggle', this.onCommentExpansion, true);
     window.addEventListener('popstate', this.onRoute);
+    window.addEventListener('resize', this.onResize);
     this.roots.add(document); this.reconcile();
   }
+  private observeNear(): IntersectionObserver {
+    const { before, after } = this.nearRange;
+    const observer = new IntersectionObserver(changes => {
+      if (observer !== this.nearObserver) return;
+      for (const change of changes) {
+        const entry = this.entries.get(change.target as HTMLElement);
+        if (!entry || isXPostBackground(entry.element)) continue;
+        entry.near = change.isIntersecting;
+        if (entry.near) this.start(entry);
+        else this.cancelDistantPrefetch(entry);
+      }
+      if (this.settings.provider === 'ai') this.updateForeground();
+    }, { rootMargin: `${before}px 0px ${after}px 0px` });
+    return observer;
+  }
+  private cancelDistantPrefetch(entry: Entry): void {
+    if (this.settings.provider === 'ai' && !entry.near && !entry.visible && !entry.interactive && entry.state === 'loading') this.cancel(entry);
+  }
+  private onResize = (): void => {
+    const next = prefetchRange(this.settings);
+    const changed = next.before !== this.nearRange.before || next.after !== this.nearRange.after;
+    if (changed) {
+      this.nearObserver.disconnect();
+      this.nearRange = next;
+      this.nearObserver = this.observeNear();
+    }
+    for (const entry of this.entries.values()) {
+      if (changed) this.nearObserver.observe(entry.element);
+      if ((!entry.near && !entry.visible) || isXPostBackground(entry.element)) continue;
+      const rect = entry.element.getBoundingClientRect();
+      if (rect.bottom <= -next.before || rect.top >= innerHeight + next.after) {
+        entry.visible = false;
+        entry.near = false;
+        this.cancelDistantPrefetch(entry);
+      }
+    }
+    this.updateForeground();
+  };
   private onMutations(records: MutationRecord[]): void {
     this.trackPostNavigation();
     let relevant = location.href !== this.route;
@@ -194,7 +232,10 @@ export class RedditRuntime {
     this.reconcile();
     for (const entry of this.entries.values()) {
       if (!root.contains(entry.element) || !isReadable(entry.element)) continue;
-      if (entry.state === 'loading') this.service.promote(entry.owner, 'interactive');
+      if (entry.state === 'loading') {
+        entry.interactive = true;
+        this.service.promote(entry.owner, 'interactive');
+      }
       else if (entry.state === 'idle' || entry.state === 'error') {
         this.service.worker.release(`start:${entry.owner}`);
         this.begin(entry, true);
@@ -380,7 +421,7 @@ export class RedditRuntime {
     this.service.worker.release(`start:${entry.owner}`);
     this.pendingStarts.delete(entry);
     if (!this.pendingStarts.size) this.service.worker.release('start-entries');
-    entry.controller?.abort(); entry.controller = null;
+    entry.controller?.abort(); entry.controller = null; delete entry.interactive;
     if (entry.state === 'loading') {
       entry.state = 'idle';
       if (entry.completed.size && entry.box) {
@@ -428,6 +469,7 @@ export class RedditRuntime {
     if (this.destroyed || entry.state !== 'idle' && !(manual && entry.state === 'error')) return;
     if (!isReadable(entry.element) || (!entry.near && !entry.visible && !manual)) return;
     const controller = new AbortController(); entry.controller = controller; entry.state = 'loading';
+    if (manual) entry.interactive = true;
     const origins = new Map<Node, HTMLElement>();
     const more = nativeMoreButton(entry.element);
     if (more) this.nativeLongSources.set(entry.element, entry.identity);
@@ -620,7 +662,10 @@ export class RedditRuntime {
       if (!translationBlockNeedsTranslation(plan.text.replace(/⟦\d+⟧/g, ''), true)) { pending.delete(index); this.service.worker.render(entry.owner, render); return; }
       running.add(index); failed.delete(index); failureReasons.delete(index); pending.add(index); if (!previews.has(index)) translations.delete(index);
       entry.controller = controller; entry.state = 'loading';
-      if (retry || manual) this.service.promote(entry.owner, 'interactive');
+      if (retry || manual) {
+        entry.interactive = true;
+        this.service.promote(entry.owner, 'interactive');
+      }
       if (retry) this.service.worker.render(entry.owner, render);
       try {
         const value = await this.service.section(plan.text, entry.owner, manual || retry ? 'interactive' : entry.visible ? 'visible' : priority, controller.signal, partial => {
@@ -646,7 +691,7 @@ export class RedditRuntime {
       } finally {
         running.delete(index);
         if (current() && !running.size) {
-          entry.controller = null; entry.state = failed.size ? 'error' : 'done'; this.service.release(entry.owner); this.updateForeground();
+          entry.controller = null; entry.state = failed.size ? 'error' : 'done'; delete entry.interactive; this.service.release(entry.owner); this.updateForeground();
           this.service.worker.render(entry.owner, render);
           scheduleVocabulary();
         }
@@ -659,14 +704,14 @@ export class RedditRuntime {
     };
     render();
     for (const plan of plans) void run(plan.index);
-    if (!running.size) { entry.controller = null; entry.state = failed.size ? 'error' : 'done'; this.service.release(entry.owner); scheduleVocabulary(); }
+    if (!running.size) { entry.controller = null; entry.state = failed.size ? 'error' : 'done'; delete entry.interactive; this.service.release(entry.owner); scheduleVocabulary(); }
   }
 
   destroy(): void {
     this.destroyed = true; this.tabTitle.destroy(); this.feed.reset(); this.mutations.disconnect(); this.nearObserver.disconnect(); this.visibleObserver.disconnect();
     document.removeEventListener('click', this.onCommentExpansion, true);
     document.removeEventListener('toggle', this.onCommentExpansion, true);
-    document.removeEventListener('visibilitychange', this.onVisibility); window.removeEventListener('popstate', this.onRoute);
+    document.removeEventListener('visibilitychange', this.onVisibility); window.removeEventListener('popstate', this.onRoute); window.removeEventListener('resize', this.onResize);
     for (const entry of this.entries.values()) { this.cancel(entry); entry.learning?.(); entry.originals.restore(); for (const item of entry.inlineBoxes) item.remove(); entry.box?.remove(); }
     this.entries.clear(); this.detached.clear(); this.nativeExpansions.clear(); this.longPosts.destroy(); this.completedParagraphs.clear(); this.roots.clear(); this.service.destroy();
   }

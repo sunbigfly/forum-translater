@@ -109,7 +109,9 @@ export function mountControls(read: () => Settings, save: (settings: Settings) =
       if (isXSite() && key !== 'body' && field.parentElement) field.parentElement.hidden = true;
     }
     input('before', '向上预加载（像素）', 'number', String(current.before));
-    input('after', '向下预加载（像素）', 'number', String(current.after));
+    const after = input('after', '向下预加载（像素）', 'number', String(current.after));
+    const prefetchHint = document.createElement('p'); prefetchHint.textContent = '上下预加载合计最多三屏，按当前窗口高度计算。';
+    after.parentElement?.after(prefetchHint);
     if (isXSite()) {
       input('xCollapseSidebar', 'X 左侧导航仅显示图标（悬停 X 标志可展开）', 'checkbox', current.xCollapseSidebar);
       input('xHideRightSidebar', '隐藏 X 右栏（左右栏收起时正文占页宽 70%，居中）', 'checkbox', current.xHideRightSidebar);
@@ -128,10 +130,10 @@ export function mountControls(read: () => Settings, save: (settings: Settings) =
       ['baseUrl', 'AI Base URL（含 /v1，不含 /responses）', 'url'],
       ['apiKey', 'API Key（保存在当前脚本中）', 'password'],
       ['model', '模型名称', 'text'], ['prompt', '额外翻译要求', 'text'],
-      ['requestsPerMinute', '每分钟请求数', 'number'], ['tokensPerMinute', '每分钟估算 Token 上限（0 不限制）', 'number'],
+      ['requestsPerMinute', '每分钟请求上限（0 不限制）', 'number'], ['tokensPerMinute', '每分钟估算 Token 上限（0 不限制）', 'number'],
     ] as const) {
       const field = input(name, title, type, String(current.ai[name]));
-      if (type === 'number') { field.min = name === 'requestsPerMinute' ? '1' : '0'; field.max = '1000000'; field.step = '1'; }
+      if (type === 'number') { field.min = '0'; field.max = '1000000'; field.step = '1'; }
       if (field.parentElement) aiFields.append(field.parentElement);
       if (name === 'prompt') { const textarea = document.createElement('textarea'); textarea.name = name; textarea.value = current.ai.prompt; textarea.placeholder = '例如：保留技术术语，使用自然简洁的中文。'; field.replaceWith(textarea); fields.set(name, textarea); }
     }

@@ -75,6 +75,7 @@ export class AiBatcher {
     for (const job of this.active) if (job.key === key && rank[next] < rank[job.priority]) {
       job.priority = next;
       if (job.batch) this.tasks.promote(job.batch.key, next);
+      else if (next === 'interactive') this.scheduleFlush(next);
     }
   }
   request(key: string, section: AiSection, priority: TranslationTaskPriority, signal: AbortSignal, partial: (text: string) => void): Promise<string> {
@@ -89,8 +90,14 @@ export class AiBatcher {
       signal.addEventListener('abort', abort, { once: true });
       this.active.add(job); this.pending.push(job);
       if (priority !== 'prefetch') this.resumePrefetch ??= this.tasks.holdPrefetch();
-      this.timer ??= setTimeout(() => this.flush(), 25);
+      this.scheduleFlush(priority);
     });
+  }
+  private scheduleFlush(priority: TranslationTaskPriority): void {
+    if (priority === 'interactive') {
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.flush(), 0);
+    } else this.timer ??= setTimeout(() => this.flush(), 25);
   }
   private flush(): void {
     this.timer = undefined;

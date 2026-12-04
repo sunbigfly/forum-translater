@@ -18,6 +18,24 @@ it('launches text before queued vocabulary after batching, while both remain con
   await vi.advanceTimersByTimeAsync(1); expect(order).toEqual(['text', 'vocabulary']);
   finish(['你好']); await Promise.all([text, words]); batcher.destroy(); tasks.destroy();
 });
+it('flushes promoted interactive text ahead of prefetch without waiting for the batching window', async () => {
+  vi.useFakeTimers();
+  const tasks = new TranslationTaskManager({ maxConcurrent: 2 });
+  const batcher = new AiBatcher({ ...DEFAULTS.ai, baseUrl: 'https://example.com/v1', model: 'test' }, tasks);
+  vi.mocked(translateAiBatch).mockImplementation(async sections => sections.map(section => section.text));
+  const signal = new AbortController().signal;
+  const prefetch = batcher.request('next', { text: 'Next' }, 'prefetch', signal, vi.fn());
+  const expanded = batcher.request('more', { text: 'More' }, 'visible', signal, vi.fn());
+  await vi.advanceTimersByTimeAsync(5);
+  expect(translateAiBatch).not.toHaveBeenCalled();
+
+  batcher.promote('more', 'interactive');
+  await vi.advanceTimersByTimeAsync(1);
+
+  expect(vi.mocked(translateAiBatch).mock.calls.map(([sections]) => sections.map(section => section.text))).toEqual([['More'], ['Next']]);
+  await expect(Promise.all([expanded, prefetch])).resolves.toEqual(['More', 'Next']);
+  batcher.destroy(); tasks.destroy();
+});
 it('merges simultaneous paragraphs into one request, deduplicates identical text and streams to each owner', async () => {
   vi.useFakeTimers();
   const tasks = new TranslationTaskManager({ maxConcurrent: 4 });
