@@ -1,7 +1,10 @@
-import { activeXPostColumn, isXPostPath } from './x-post-modal';
+import { activeXPostColumn, isXPostBackground, isXPostPath } from './x-post-modal';
 
-interface ViewportSnapshot { route: string; width: number; anchor: string; top: number; container: HTMLElement | null }
-interface RestoreState { snapshot: ViewportSnapshot; origin: string; anchor?: HTMLElement; column?: Element; restored: boolean }
+interface AnchorTarget { route: string; width: number; anchor: string }
+interface ViewportSnapshot extends AnchorTarget { top: number; container: HTMLElement | null; entry: HTMLElement; column: Element | null }
+type AnchorRequest = { kind: 'open'; target: AnchorTarget; source: ViewportSnapshot | undefined }
+  | { kind: 'return'; target: ViewportSnapshot; origin: string };
+interface AnchorState { request: AnchorRequest; anchor?: HTMLElement; column?: Element; positioned: boolean }
 const route = (): string => `${location.pathname}${location.search ?? ''}`;
 const unavailable = '[aria-hidden="true"],[hidden],[inert]';
 function postId(article: HTMLElement): string | undefined {
@@ -21,14 +24,14 @@ function scrollByOffset(container: HTMLElement | null, delta: number): void {
   else window.scrollTo({ top: Math.max(0, scrollY + delta), left: scrollX, behavior: 'instant' });
 }
 
-// Position the opened Post and restore the clicked row on return, once per navigation.
+// Keep the active Post or the restored comment at its reading position.
 export class XPostViewport {
   private snapshots: ViewportSnapshot[] = [];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private restoreFrame: number | undefined;
   private restoreObserver: MutationObserver | undefined;
   private sizeObserver: ResizeObserver | undefined;
-  private pendingRestore: RestoreState | undefined;
+  private pendingAnchor: AnchorState | undefined;
   private focusTimer: ReturnType<typeof setTimeout> | undefined;
   private currentRoute = route();
   private returningRoute: string | undefined;
@@ -55,107 +58,126 @@ export class XPostViewport {
     if (!anchor || rect.height <= 0 || rect.bottom <= 0 || rect.top >= innerHeight) return;
     const currentRoute = route(); const existing = this.snapshots.findIndex(snapshot => snapshot.route === currentRoute);
     if (existing >= 0) this.snapshots.splice(existing);
-    this.snapshots.push({ route: currentRoute, width: innerWidth, anchor, top: rect.top, container: scrollContainer(article) });
+    this.snapshots.push({
+      route: currentRoute, width: innerWidth, anchor, top: rect.top, container: scrollContainer(article),
+      entry: article, column: article.closest('[data-testid="primaryColumn"]'),
+    });
     if (this.snapshots.length > 20) this.snapshots.shift();
   };
   reconcile(): void {
     const currentRoute = route();
-    this.restoreReady();
+    this.alignAnchor();
     if (currentRoute === this.currentRoute) return;
+    const previousRoute = this.currentRoute;
     this.currentRoute = currentRoute;
     clearTimeout(this.focusTimer); this.focusTimer = undefined;
     const snapshotIndex = this.snapshots.findIndex(snapshot => snapshot.route === currentRoute);
     const returning = this.returningRoute === currentRoute || snapshotIndex >= 0;
-    if (snapshotIndex >= 0 && !this.pendingRestore) {
+    if (snapshotIndex >= 0 && !this.pendingAnchor) {
       const [snapshot] = this.snapshots.splice(snapshotIndex);
       if (snapshot && snapshot.width === innerWidth) this.beginRestore(snapshot);
     }
     this.returningRoute = undefined;
     if (returning || !isXPostPath(location.pathname)) return;
     const id = /\/(\d+)\/?$/.exec(location.pathname)?.[1];
+    if (!id) return;
+    const source = this.snapshots.at(-1);
+    const request: Extract<AnchorRequest, { kind: 'open' }> = {
+      kind: 'open', target: { route: currentRoute, width: innerWidth, anchor: id },
+      source: source?.route === previousRoute ? source : undefined,
+    };
     const deadline = Date.now() + 5000;
     const focus = (settled = false): void => {
       this.focusTimer = undefined;
       if (route() !== currentRoute || Date.now() >= deadline) return;
-      const primary = activeXPostColumn();
-      const anchor = [...(primary?.querySelectorAll<HTMLElement>('article[data-testid="tweet"]') ?? [])].find(node => postId(node) === id);
+      const anchor = this.findOpenedPost(request);
       const surface = anchor ? scrollContainer(anchor) : null;
-      if (!primary || !anchor || surface && surface.getBoundingClientRect().height <= 0 || anchor.getBoundingClientRect().height <= 0) {
+      if (!anchor || surface && surface.getBoundingClientRect().height <= 0 || anchor.getBoundingClientRect().height <= 0) {
         this.focusTimer = setTimeout(() => focus(), 100); return;
       }
       // Let the native thread and media layout settle, then re-query the live target.
       if (!settled) { this.focusTimer = setTimeout(() => focus(true), 200); return; }
-      let top = surface?.getBoundingClientRect().top ?? 0;
-      for (let node = primary.querySelector<HTMLElement>('[data-testid="app-bar-back"]'); node && node !== primary; node = node.parentElement) {
-        if (['sticky', 'fixed'].includes(getComputedStyle(node).position)) top = Math.max(top, node.getBoundingClientRect().bottom);
-      }
-      const delta = anchor.getBoundingClientRect().top - (top + 12);
-      if (Math.abs(delta) > 1) scrollByOffset(surface, delta);
+      this.trackAnchor(request);
     };
     this.focusTimer = setTimeout(() => focus(), 0);
   }
+  private findOpenedPost(request: Extract<AnchorRequest, { kind: 'open' }>): HTMLElement | undefined {
+    const column = activeXPostColumn();
+    if (!column) return;
+    return [...column.querySelectorAll<HTMLElement>('article[data-testid="tweet"]')].find(node =>
+      postId(node) === request.target.anchor && !node.closest(unavailable) && !isXPostBackground(node)
+      && (!request.source || node !== request.source.entry || column !== request.source.column));
+  }
   restore(): void {
-    if (this.pendingRestore && !this.pendingRestore.restored) return;
+    if (this.pendingAnchor?.request.kind === 'return' && !this.pendingAnchor.positioned) return;
     const snapshot = this.snapshots.at(-1);
     if (!snapshot || snapshot.route === route() || snapshot.width !== innerWidth) return;
     this.snapshots.pop();
     this.beginRestore(snapshot);
   }
   private beginRestore(snapshot: ViewportSnapshot): void {
-    this.cancel();
     this.returningRoute = snapshot.route;
-    const pending: RestoreState = { snapshot, origin: route(), restored: false };
-    this.pendingRestore = pending;
+    this.trackAnchor({ kind: 'return', target: snapshot, origin: route() });
+  }
+  private trackAnchor(request: AnchorRequest): void {
+    this.cancel();
+    const pending: AnchorState = { request, positioned: false };
+    this.pendingAnchor = pending;
     this.restoreObserver = new MutationObserver(records => {
-      if (pending.restored && this.restoreFrame !== undefined) return;
+      if (pending.positioned && this.restoreFrame !== undefined) return;
       const column = pending.column;
-      if (!column?.isConnected || records.some(record => column.contains(record.target) || record.target.contains(column))) this.restoreReady();
+      if (!column?.isConnected || records.some(record => column.contains(record.target) || record.target.contains(column))) this.alignAnchor();
     });
     this.restoreObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-hidden', 'hidden', 'style', 'data-ft-x-native-post'] });
     window.addEventListener('scroll', this.onNativeScroll, { capture: true, passive: true });
     // Bound the wait for the source thread. Once found, protect its anchor
     // across later DOM batches until the user interacts or leaves the route.
     this.timer = setTimeout(this.cancel, 2000);
-    this.restoreReady();
+    this.alignAnchor();
     this.checkOnFrame();
   }
-  private restoreReady(): void {
-    const pending = this.pendingRestore;
+  private alignAnchor(): void {
+    const pending = this.pendingAnchor;
     if (!pending) return;
+    const { request } = pending;
     const currentRoute = route();
-    if (innerWidth !== pending.snapshot.width || currentRoute !== pending.snapshot.route && (pending.restored || currentRoute !== pending.origin)) { this.cancel(); return; }
-    if (currentRoute !== pending.snapshot.route || !this.correctOffset(pending) || pending.restored) return;
-    pending.restored = true;
+    if (innerWidth !== request.target.width || currentRoute !== request.target.route) {
+      if (innerWidth !== request.target.width || request.kind !== 'return' || pending.positioned || currentRoute !== request.origin) this.cancel();
+      return;
+    }
+    if (!this.correctOffset(pending) || pending.positioned) return;
+    pending.positioned = true;
     clearTimeout(this.timer); this.timer = undefined;
     // Recheck this native DOM batch without waiting for a potentially throttled frame.
     queueMicrotask(() => {
-      if (this.pendingRestore !== pending) return;
-      this.restoreReady();
+      if (this.pendingAnchor === pending) this.alignAnchor();
     });
     this.checkOnFrame();
   }
   private checkOnFrame(): void {
-    if (!this.pendingRestore || this.restoreFrame !== undefined) return;
+    if (!this.pendingAnchor || this.restoreFrame !== undefined) return;
     this.restoreFrame = requestAnimationFrame(() => {
       this.restoreFrame = undefined;
-      this.restoreReady();
+      this.alignAnchor();
     });
   }
   private onNativeScroll = (event: Event): void => {
-    const pending = this.pendingRestore;
-    if (!pending || route() !== pending.snapshot.route) return;
+    const pending = this.pendingAnchor;
+    if (!pending || route() !== pending.request.target.route) return;
     const target = event.target;
-    if (target === document || target === window || target instanceof Element && target.contains(pending.anchor ?? pending.snapshot.container)) {
+    if (target === document || target === window || target instanceof Element && target.contains(pending.anchor ?? pending.column ?? null)) {
       this.checkOnFrame();
     }
   };
-  private correctOffset(pending: RestoreState): boolean {
-    const { snapshot } = pending;
+  private findReturningPost(snapshot: ViewportSnapshot, previous?: HTMLElement): HTMLElement | undefined {
     const root = snapshot.container?.isConnected ? snapshot.container : document;
     const matches = (node: HTMLElement): boolean => root.contains(node) && !node.closest(unavailable) && postId(node) === snapshot.anchor;
-    const previous = pending.anchor;
-    const anchor = previous && matches(previous) ? previous
+    return previous && matches(previous) ? previous
       : [...root.querySelectorAll<HTMLElement>('[data-testid="primaryColumn"] article[data-testid="tweet"]')].find(matches);
+  }
+  private correctOffset(pending: AnchorState): boolean {
+    const { request, anchor: previous } = pending;
+    const anchor = request.kind === 'open' ? this.findOpenedPost(request) : this.findReturningPost(request.target, previous);
     if (!anchor) { delete pending.anchor; return false; }
     pending.anchor = anchor;
     const rect = anchor.getBoundingClientRect();
@@ -164,24 +186,33 @@ export class XPostViewport {
     if (column !== pending.column || anchor !== previous) {
       pending.column = column;
       if (typeof ResizeObserver === 'function') {
-        this.sizeObserver ??= new ResizeObserver(() => this.restoreReady());
+        this.sizeObserver ??= new ResizeObserver(() => this.alignAnchor());
         this.sizeObserver.disconnect();
         this.sizeObserver.observe(column);
         if (anchor !== column) this.sizeObserver.observe(anchor);
       }
     }
-    const delta = rect.top - snapshot.top;
+    const container = scrollContainer(anchor);
+    const top = request.kind === 'return' ? request.target.top : this.topBelowToolbar(column, container);
+    const delta = rect.top - top;
     if (Math.abs(delta) > 1) {
-      scrollByOffset(scrollContainer(anchor), delta);
+      scrollByOffset(container, delta);
       const corrected = anchor.getBoundingClientRect();
-      return corrected.height > 0 && Math.abs(corrected.top - snapshot.top) <= 1;
+      return corrected.height > 0 && Math.abs(corrected.top - top) <= 1;
     }
     return true;
+  }
+  private topBelowToolbar(column: Element, container: HTMLElement | null): number {
+    let top = container?.getBoundingClientRect().top ?? 0;
+    for (let node = column.querySelector<HTMLElement>('[data-testid="app-bar-back"]'); node && node !== column; node = node.parentElement) {
+      if (['sticky', 'fixed'].includes(getComputedStyle(node).position)) top = Math.max(top, node.getBoundingClientRect().bottom);
+    }
+    return top + 12;
   }
   private cancel = (): void => {
     clearTimeout(this.timer); this.timer = undefined;
     if (this.restoreFrame !== undefined) cancelAnimationFrame(this.restoreFrame); this.restoreFrame = undefined;
-    this.restoreObserver?.disconnect(); this.restoreObserver = undefined; this.pendingRestore = undefined;
+    this.restoreObserver?.disconnect(); this.restoreObserver = undefined; this.pendingAnchor = undefined;
     this.sizeObserver?.disconnect(); this.sizeObserver = undefined;
     window.removeEventListener('scroll', this.onNativeScroll, true);
     clearTimeout(this.focusTimer); this.focusTimer = undefined;

@@ -177,7 +177,7 @@ export function mountVocabulary(anchor: HTMLElement, source: string, sourceUrl: 
       [...cards.children].forEach((card, index) => { if (card instanceof HTMLElement) card.hidden = !expanded && index >= 3; });
       more.textContent = expanded ? '收起' : `展开其余 ${displayed - 3} 词`; more.setAttribute('aria-expanded', String(expanded));
     }); more.className = 'more'; more.setAttribute('aria-expanded', 'false');
-    const paint = (result: VocabularyWord[]): void => {
+    const paint = (result: VocabularyWord[], cached = false): void => {
       if (controller.signal.aborted) return;
       const identities = result.map(word => JSON.stringify(word));
       if (identities.length === displayedWords.length && identities.every((value, index) => value === displayedWords[index])) return;
@@ -229,17 +229,30 @@ export function mountVocabulary(anchor: HTMLElement, source: string, sourceUrl: 
       if (displayed > 3) { more.textContent = expanded ? '收起' : `展开其余 ${displayed - 3} 词`; if (!more.isConnected) actions.append(more); }
       else more.remove();
       host.hidden = result.length === 0;
-      currentWords = result; service.worker.render(highlightOwner, refreshHighlights, 120);
+      currentWords = result;
+      if (cached) refreshHighlights();
+      else service.worker.render(highlightOwner, refreshHighlights, 120);
     };
     const fill = (result: VocabularyWord[]): void => { service.worker.render(paintOwner, () => paint(result)); };
     try {
       if (service.settings.provider === 'ai') {
-        stopCombined?.(); stopCombined = service.watchVocabulary(source, fill);
+        let cached = service.hasVocabulary(source);
+        stopCombined?.();
+        stopCombined = service.watchVocabulary(source, result => {
+          if (cached) { cached = false; paint(result, true); }
+          else fill(result);
+        });
         return;
       }
-      const result = await collectVocabulary(source, service.settings, service.tasks, controller.signal, '', fill, { priority: () => visible ? 'visible' : 'prefetch', queued: key => { queuedKey = key; } });
+      let cached = false;
+      const result = await collectVocabulary(source, service.settings, service.tasks, controller.signal, '', fill, {
+        priority: () => visible ? 'visible' : 'prefetch',
+        queued: key => { queuedKey = key; },
+        cached: () => { cached = true; },
+      });
       if (controller.signal.aborted) return;
-      fill(result);
+      if (cached) paint(result, true);
+      else fill(result);
       status.textContent = '';
     } catch {
       if (!controller.signal.aborted) { host.hidden = false; status.textContent = '词汇生成失败，请检查设置中的 AI 地址、密钥和模型。'; actions.append(button('重试词汇生成', () => { void load(); })); }

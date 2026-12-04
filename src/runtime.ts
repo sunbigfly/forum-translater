@@ -2,7 +2,7 @@ import { redditContext } from './reddit-context';
 import { mountVocabulary } from './vocabulary-ui';
 import { xParagraphs } from './x-paragraphs';
 import { nativeMoreButton, XLongPosts, X_NATIVE_MORE } from './x-long-posts';
-import { isXPostBackground, isXPostBackgroundRoute, isXPostPath } from './x-post-modal';
+import { activeXPostColumn, isXPostBackground, isXPostBackgroundRoute, isXPostPath } from './x-post-modal';
 import { FeedDeduplicator } from './feed-deduplicator';
 import { TabTitle } from './tab-title';
 import { contentIdentity, discover, isReadable, OWNED, sourceSnapshot } from './reddit';
@@ -74,6 +74,7 @@ export class RedditRuntime {
   private observedXRoute = this.route;
   private postBackgroundRoutes: string[] = [];
   private returningFromPost = false;
+  private cachedPostRoute: string | undefined;
   private translationOnly: boolean;
   private tabTitle = new TabTitle();
   private feed = new FeedDeduplicator();
@@ -140,7 +141,9 @@ export class RedditRuntime {
         this.roots.add(owner.element);
       } else if (record.type !== 'childList') this.roots.add(target);
     }
-    if (relevant && this.returningFromPost) queueMicrotask(() => this.restorePostViewsBeforePaint());
+    if (relevant && (this.returningFromPost || this.cachedPostRoute !== location.href && this.activePostIdentity())) {
+      queueMicrotask(() => this.showPostCacheBeforePaint());
+    }
     if (expanded && !this.nativeExpansionQueued) {
       this.nativeExpansionQueued = true;
       queueMicrotask(() => {
@@ -174,7 +177,7 @@ export class RedditRuntime {
   };
   private onRoute = (): void => {
     this.trackPostNavigation();
-    if (this.returningFromPost) queueMicrotask(() => this.restorePostViewsBeforePaint());
+    if (this.returningFromPost || this.activePostIdentity()) queueMicrotask(() => this.showPostCacheBeforePaint());
     this.schedule();
   };
   private onVisibility = (): void => {
@@ -232,6 +235,7 @@ export class RedditRuntime {
   private trackPostNavigation(): void {
     const route = location.href;
     if (route === this.observedXRoute || !isXSite()) return;
+    this.cachedPostRoute = undefined;
     const backgroundIndex = this.postBackgroundRoutes.indexOf(route);
     this.returningFromPost = backgroundIndex >= 0;
     if (this.returningFromPost) this.postBackgroundRoutes.splice(backgroundIndex);
@@ -241,16 +245,42 @@ export class RedditRuntime {
     } else this.postBackgroundRoutes = [];
     this.observedXRoute = route;
   }
-  private restorePostViewsBeforePaint(): void {
-    if (this.destroyed || location.href !== this.observedXRoute || !this.returningFromPost || !this.roots.size) return;
+  private activePostIdentity(): string | undefined {
+    const path = location.pathname ?? '';
+    if (!isXSite() || !isXPostPath(path)) return;
+    const id = /\/(\d+)\/?$/.exec(path)?.[1];
+    return id ? `x:status:${id}` : undefined;
+  }
+  private paragraphCachePrefix(identity: string, kind: Kind): string {
+    const ai = this.settings.provider === 'ai' ? this.settings.ai : undefined;
+    const profile = ai ? [ai.baseUrl.replace(/\/+$/, ''), ai.model, ai.prompt, TRANSLATION_PROMPT_VERSION, this.settings.vocabulary] : null;
+    return `paragraph:v1:${JSON.stringify([this.settings.provider, profile, identity, kind]).slice(0, -1)},`;
+  }
+  private hasCachedParagraphs(identity: string, kind: Kind): boolean {
+    const prefix = this.paragraphCachePrefix(identity, kind);
+    return this.service.cache.matching(prefix).length > 0 || [...this.completedParagraphs.keys()].some(key => key.startsWith(prefix));
+  }
+  private showPostCacheBeforePaint(): void {
+    if (this.destroyed || location.href !== this.observedXRoute || !this.roots.size) return;
     // A replacement row can first appear during touch or native scroll restoration.
     // Reattach its completed view in the host DOM batch, ahead of scroll-idle work.
-    for (const entry of this.entries.values()) {
+    if (this.returningFromPost) for (const entry of this.entries.values()) {
       if (entry.route === this.observedXRoute && entry.state === 'done' && entry.restoreView && !viewIsMounted(entry)) {
         this.reconcile();
         return;
       }
     }
+    if (this.cachedPostRoute === this.observedXRoute) return;
+    const identity = this.activePostIdentity();
+    if (!identity) return;
+    if (!this.hasCachedParagraphs(identity, 'body')) { this.cachedPostRoute = this.observedXRoute; return; }
+    const column = activeXPostColumn();
+    const article = [...(column?.querySelectorAll<HTMLElement>('article[data-testid="tweet"]') ?? [])]
+      .find(node => contentIdentity(node) === identity && !isXPostBackground(node));
+    if (!article) return;
+    this.cachedPostRoute = this.observedXRoute;
+    this.roots.add(article);
+    this.reconcile();
   }
   private reconcile(): void {
     if (this.destroyed) return;
@@ -366,6 +396,12 @@ export class RedditRuntime {
   }
   private start(entry: Entry, manual = false): void {
     if (this.destroyed || entry.state !== 'idle' && !(manual && entry.state === 'error')) return;
+    if (entry.visible && entry.identity && this.activePostIdentity() && this.hasCachedParagraphs(entry.identity, entry.kind)) {
+      this.pendingStarts.delete(entry);
+      this.service.worker.release(`start:${entry.owner}`);
+      this.begin(entry, manual);
+      return;
+    }
     if (this.settings.provider !== 'ai') {
       this.service.worker.render(`start:${entry.owner}`, () => this.begin(entry, manual), 0);
       return;
@@ -400,23 +436,27 @@ export class RedditRuntime {
     const plans = translationSectionPlans(snapshot);
     // Reuse completed paragraphs across feed/detail navigation, even after a reload.
     // Expanded context is excluded; source text, protected content and provider remain scoped.
-    const ai = this.settings.provider === 'ai' ? this.settings.ai : undefined;
+    const paragraphPrefix = this.paragraphCachePrefix(entry.identity || `node:${entry.owner}`, entry.kind);
     const paragraphKeys = plans.map(plan => {
       let node: Node | undefined = snapshot;
       for (const index of plan.path) node = node?.childNodes[index];
       const protectedNodes = node instanceof Element ? translationTextPlan(node).protectedNodes.map(item => item instanceof Element ? item.outerHTML : item.textContent) : [];
-      return `paragraph:v1:${JSON.stringify([this.settings.provider, ai ? [ai.baseUrl.replace(/\/+$/, ''), ai.model, ai.prompt, TRANSLATION_PROMPT_VERSION, this.settings.vocabulary] : null, entry.identity || `node:${entry.owner}`, entry.kind, plan.text, protectedNodes])}`;
+      return paragraphPrefix + JSON.stringify([plan.text, protectedNodes]).slice(1);
     });
     const postContext = plans.map(item => item.text).join('\n\n').slice(0, 24000);
     const previews = new Map<number, string>();
-    const previous = entry.identity ? new Map([...this.service.cache.matching('paragraph:v1:'), ...this.completedParagraphs]) : new Map<string, string>();
+    let previous: Map<string, string> | undefined;
     plans.forEach(plan => {
       const key = paragraphKeys[plan.index] ?? '';
       const cached = this.completedParagraphs.get(key) ?? (entry.identity ? this.service.cache.get(key) : undefined);
       if (cached !== undefined) { entry.completed.set(plan.index, cached); return; }
+      if (!entry.identity) return;
+      previous ??= new Map([
+        ...this.service.cache.matching(paragraphPrefix),
+        ...[...this.completedParagraphs].filter(([oldKey]) => oldKey.startsWith(paragraphPrefix)),
+      ]);
       let longest = 0;
       for (const [oldKey, value] of previous) {
-        if (!oldKey.startsWith('paragraph:v1:')) continue;
         try {
           const parsed: unknown = JSON.parse(oldKey.slice('paragraph:v1:'.length));
           if (!Array.isArray(parsed)) continue;

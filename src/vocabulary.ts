@@ -72,7 +72,7 @@ export function speakWord(word: string, status: HTMLElement, button?: HTMLElemen
   utterance.onerror = () => { if (activeSpeech === active) { finish(); status.textContent = '朗读失败，请检查系统英语语音。'; } };
   try { speechSynthesis.speak(utterance); } catch { finish(); status.textContent = '朗读失败，请检查系统英语语音。'; }
 }
-export async function collectVocabulary(source: string, settings: Settings, tasks: TranslationTaskManager, signal: AbortSignal, translation = '', onPartial?: (words: VocabularyWord[]) => void, scheduling?: { priority(): TranslationTaskPriority; queued(key: string): void }, prefix?: TranslationRequestPrefix): Promise<VocabularyWord[]> {
+export async function collectVocabulary(source: string, settings: Settings, tasks: TranslationTaskManager, signal: AbortSignal, translation = '', onPartial?: (words: VocabularyWord[]) => void, scheduling?: { priority(): TranslationTaskPriority; queued(key: string): void; cached?(): void }, prefix?: TranslationRequestPrefix): Promise<VocabularyWord[]> {
   validateAiProfile(settings.ai);
   const text = source.slice(0, 18000);
   const key = await translationTextFingerprint([VOCABULARY_PROMPT_VERSION, settings.ai.baseUrl, settings.ai.model, text, translation], crypto.subtle);
@@ -83,7 +83,11 @@ export async function collectVocabulary(source: string, settings: Settings, task
     if (!Array.isArray(hit)) return;
     const result = words(hit[1]);
     // Empty model selections are transient; legacy empty entries have no expiry.
-    if (result.length || typeof hit[2] === 'number' && hit[2] > Date.now()) { cacheHit('vocabulary'); return result; }
+    if (result.length || typeof hit[2] === 'number' && hit[2] > Date.now()) {
+      cacheHit('vocabulary');
+      scheduling?.cached?.();
+      return result;
+    }
   };
   const cached = cachedResult();
   if (cached !== undefined) return cached;

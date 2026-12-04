@@ -182,8 +182,49 @@ it('opens the route target below the sticky header, ignoring the parent thread a
   await vi.advanceTimersByTimeAsync(250);
   expect(scrollModal).toHaveBeenCalledExactlyOnceWith({ top: 928, left: 0, behavior: 'instant' });
   expect(scroll).not.toHaveBeenCalled();
+  surface.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
   surface.scrollTop = 300; view.reconcile(); await vi.advanceTimersByTimeAsync(5000);
   expect(surface.scrollTop).toBe(300); expect(scrollModal).toHaveBeenCalledOnce();
+});
+
+it('waits for the child view instead of scrolling the clicked reply inside the old view', async () => {
+  const parent = postModal();
+  parent.surface.scrollTop = 650;
+  parent.target.click();
+  path.pathname = '/person/status/123'; view.reconcile();
+  await vi.advanceTimersByTimeAsync(450);
+  expect(parent.scrollModal).not.toHaveBeenCalled();
+  const child = postModal();
+  await vi.advanceTimersByTimeAsync(350);
+  expect(child.scrollModal).toHaveBeenCalledExactlyOnceWith({ top: 928, left: 0, behavior: 'instant' });
+  expect(parent.scrollModal).not.toHaveBeenCalled();
+});
+
+it('pins the opened reply below the toolbar when translations and vocabulary above it arrive late', async () => {
+  const { surface, target, scrollModal } = postModal();
+  const nativeRect = target.getBoundingClientRect.bind(target);
+  let addedHeight = 0;
+  target.getBoundingClientRect = () => {
+    const rect = nativeRect();
+    return { ...rect, top: rect.top + addedHeight, bottom: rect.bottom + addedHeight };
+  };
+  path.pathname = '/person/status/123'; view.reconcile();
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(target.getBoundingClientRect().top).toBe(72);
+  const parent = surface.querySelector('article');
+  for (const [owner, height] of [['translation', 64], ['learning', 90]] as const) {
+    const inserted = document.createElement('div'); inserted.dataset.ftOwned = owner;
+    addedHeight += height; parent?.append(inserted);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(target.getBoundingClientRect().top).toBe(72);
+  }
+  expect(scrollModal).toHaveBeenCalledTimes(3);
+
+  surface.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+  surface.scrollTop = 350;
+  addedHeight += 40; parent?.append(document.createElement('p'));
+  await vi.advanceTimersByTimeAsync(50);
+  expect(surface.scrollTop).toBe(350);
 });
 
 it('focuses the clicked post in the front dialog when both retained and new threads contain it', async () => {

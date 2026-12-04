@@ -195,6 +195,30 @@ it('shows vocabulary and highlights both sides of a translated Reddit comment', 
   expect(comment.parentElement?.querySelector('[data-ft-owned="translation"] [data-ft-word]')?.textContent).toBe('大量的');
 });
 describe('viewport translation lifecycle', () => {
+  it('puts a cached X post on screen in the navigation batch during scroll idle wait', async () => {
+    const route = { hostname: 'x.com', href: 'https://x.com/home', pathname: '/home' };
+    vi.stubGlobal('location', route);
+    document.body.replaceChildren();
+    const source = 'This reply is already translated.';
+    const key = `paragraph:v1:${JSON.stringify(['google', null, 'x:status:789', 'body', source, []])}`;
+    service.cache.set(key, '这条回复已有译文。');
+    const translate = vi.spyOn(service, 'section');
+    runtime = new RedditRuntime({ ...service.settings, vocabulary: false }, service);
+    window.dispatchEvent(new Event('scroll'));
+    route.pathname = '/person/status/789'; route.href = `https://x.com${route.pathname}`;
+    document.body.innerHTML = `<main data-testid="primaryColumn"><button data-testid="app-bar-back">Back</button><article data-testid="tweet"><a href="${route.pathname}"><time>Now</time></a><div data-testid="tweetText">${source}</div></article></main>`;
+    const root = document.querySelector('[data-testid="tweetText"]');
+    if (!root) throw new Error('Missing reply');
+    root.getBoundingClientRect = () => ({ x: 0, y: 20, top: 20, bottom: 60, left: 0, right: 300, width: 300, height: 40, toJSON: () => ({}) });
+    await Promise.resolve();
+    await Promise.resolve();
+    const box = document.querySelector('[data-ft-owned="translation"]');
+    expect(box?.textContent).toBe('这条回复已有译文。');
+    expect(box?.hasAttribute('data-ft-streaming')).toBe(false);
+    expect(box?.querySelector('.hnr-translation-placeholder')).toBeNull();
+    expect(translate).not.toHaveBeenCalled();
+  });
+
   it('moves foreground priority to the next unfinished visible post as soon as the first completes', async () => {
     document.body.innerHTML = '<shreddit-post id="one"><div slot="text-body">First visible post</div></shreddit-post><shreddit-post id="two"><div slot="text-body">Second visible post</div></shreddit-post>';
     const roots = [...document.querySelectorAll('[slot="text-body"]')];

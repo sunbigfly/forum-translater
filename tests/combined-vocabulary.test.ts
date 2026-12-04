@@ -6,6 +6,7 @@ import { TranslationCache, TranslationService } from '../src/translation/service
 import { normalizeVocabulary } from '../src/vocabulary';
 import { mountVocabulary } from '../src/vocabulary-ui';
 import { CombinedVocabulary } from '../src/translation/combined-vocabulary';
+import { TRANSLATION_PROMPT_VERSION } from '../src/translation/translation-prompt';
 import { readTranslationMetrics } from '../src/translation/metrics';
 
 const source = 'A substantial epistemological challenge.';
@@ -52,6 +53,29 @@ it('expires empty vocabulary after a minute and discards long-lived empty entrie
     clock.mockReturnValue(now + 120_000);
     expect(new CombinedVocabulary('test').hasPost(source)).toBe(true);
   } finally { clock.mockRestore(); }
+});
+
+it('paints cached vocabulary and highlights in the first DOM batch during the scroll wait', async () => {
+  const namespace = JSON.stringify([TRANSLATION_PROMPT_VERSION, settings.ai.baseUrl, settings.ai.model, settings.ai.prompt]);
+  new CombinedVocabulary(namespace).publish(source, 'post', [{ ...selected[0], translatedTerm: '重大' }], true);
+  service.destroy();
+  service = new TranslationService(settings, new TranslationCache());
+  document.body.innerHTML = `<div id="original">${source}</div><div id="translation">一个重大挑战。</div>`;
+  const original = document.querySelector<HTMLElement>('#original');
+  const translation = document.querySelector<HTMLElement>('#translation');
+  if (!original || !translation) throw new Error('Missing cached post');
+  const request = vi.fn();
+  vi.stubGlobal('GM_xmlhttpRequest', request);
+  window.dispatchEvent(new Event('scroll'));
+  const cleanup = mountVocabulary(translation, source, 'https://x.com/home', service, { original, translations: [translation] });
+  await Promise.resolve();
+  const host = document.querySelector<HTMLElement>('[data-ft-owned="learning"]');
+  expect(host?.hidden).toBe(false);
+  expect(host?.shadowRoot?.querySelector('.word')?.textContent).toBe('substantial');
+  expect(original.querySelector('[data-ft-word]')?.textContent).toBe('substantial');
+  expect(translation.querySelector('[data-ft-word]')?.textContent).toBe('重大');
+  expect(request).not.toHaveBeenCalled();
+  cleanup();
 });
 
 it('requests vocabulary after translation using the same prefix and restores both after reload', async () => {
