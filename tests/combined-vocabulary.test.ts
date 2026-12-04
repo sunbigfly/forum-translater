@@ -36,6 +36,24 @@ it('keeps streamed word order stable across sections and isolates different post
   expect(other).toHaveBeenCalledWith([]);
 });
 
+it('expires empty vocabulary after a minute and discards long-lived empty entries from previous versions', () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    store.set('ft:combined-vocabulary:v1', [[JSON.stringify(['test', source]), now + 30 * 86400000, [['post', []]]]]);
+    const vocabulary = new CombinedVocabulary('test');
+    expect(vocabulary.hasPost(source)).toBe(false);
+    vocabulary.publish(source, 'post', [], true);
+    expect(new CombinedVocabulary('test').hasPost(source)).toBe(true);
+    clock.mockReturnValue(now + 60_001);
+    expect(vocabulary.hasPost(source)).toBe(false);
+    expect(new CombinedVocabulary('test').hasPost(source)).toBe(false);
+    vocabulary.publish(source, 'post', selected, true);
+    clock.mockReturnValue(now + 120_000);
+    expect(new CombinedVocabulary('test').hasPost(source)).toBe(true);
+  } finally { clock.mockRestore(); }
+});
+
 it('requests vocabulary after translation using the same prefix and restores both after reload', async () => {
   const transports: GmRequestOptions[] = [];
   const request = vi.fn((options: GmRequestOptions) => { transports.push(options); return { abort: vi.fn() }; });

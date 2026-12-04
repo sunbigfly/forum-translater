@@ -8,6 +8,9 @@ import { ScrollIdleQueue } from './scroll-idle-queue';
 
 type LayoutSettings = Pick<Settings, 'xCollapseSidebar' | 'xHideFloatingIcons' | 'xHideRightSidebar' | 'xHideAds'>;
 const launchers = '[data-testid="GrokDrawer"],[data-testid="DMDrawer"],button[aria-label*="Grok"],[role="button"][aria-label*="Grok"],a[href="/i/grok"],[aria-label="Chat"],[aria-label="聊天"],[aria-label="Messages"],[aria-label="私信"]';
+const dialogSelector = '[role="dialog"],dialog[open]';
+const primaryColumn = '[data-testid="primaryColumn"]';
+const isAvailable = (node: Element): boolean => !node.closest('[hidden],[inert],[aria-hidden="true"]');
 
 export class XLayout {
   private viewport: XPostViewport | undefined;
@@ -51,7 +54,7 @@ export class XLayout {
       this.work?.render('ads', () => this.ads.reconcile(this.settings.xHideAds), 150);
     });
     this.observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'data-testid'] });
-    document.addEventListener('keydown', this.exitPost, true);
+    window.addEventListener('keydown', this.exitPost, true);
     window.addEventListener('popstate', this.onRoute);
     this.update(settings);
   }
@@ -116,15 +119,30 @@ export class XLayout {
   private restoreIcons(): void { for (const node of this.hidden) node.removeAttribute('data-ft-x-hidden-icon'); this.hidden.clear(); }
   private onRoute = (): void => { this.viewport?.reconcile(); };
   private exitPost = (event: KeyboardEvent): void => {
-    if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing
-      || !isXPostPath(location.pathname ?? '') || document.fullscreenElement) return;
-    const post = document.querySelector<HTMLElement>('[data-ft-x-native-post]');
-    if (event.composedPath().some(node => node instanceof HTMLElement && (node.isContentEditable || node.matches('input,textarea,select,[contenteditable="true"],[role="menu"]')
-      || node.matches('dialog,[role="dialog"]') && node !== post && !node.contains(post)))) return;
-    if ([...document.querySelectorAll('[role="dialog"],dialog[open]')].some(node => node !== post && !node.contains(post))
-      || document.querySelector('[role="menu"],[data-ft-owned="word-popup"],:popover-open')) return;
-    const back = (post ?? document).querySelector<HTMLElement>('[data-testid="primaryColumn"] [data-testid="app-bar-back"]');
+    if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing || document.fullscreenElement) return;
+    const path = location.pathname ?? '';
+    const postRoute = isXPostPath(path);
+    if (!postRoute && !/^\/(?:messages|i\/chat)(?:\/|$)/.test(path)) return;
+    const backs = [...document.querySelectorAll<HTMLElement>('[data-testid="app-bar-back"]')]
+      .filter(button => isAvailable(button) && !button.matches(':disabled,[aria-disabled="true"]'));
+    const modalBack = backs.filter(button => {
+      const dialog = button.closest(dialogSelector);
+      if (!dialog) return false;
+      if (dialog.hasAttribute('data-ft-x-native-post')) return true;
+      const column = button.closest(primaryColumn);
+      return !!column && [...column.querySelectorAll('article[data-testid="tweet"]')].some(tweet => tweet.closest(dialogSelector) === dialog);
+    }).at(-1);
+    const back = modalBack ?? (postRoute ? backs.find(button => button.closest(primaryColumn) && !button.closest(dialogSelector)) : undefined);
     if (!back) return;
+    const post = modalBack?.closest(dialogSelector) ?? null;
+    // Earlier sibling dialogs can be the underlying Messages view; nested
+    // dialogs and later overlays keep their own Escape handling.
+    const blocksPost = (node: Element): boolean => isAvailable(node) && node !== post && !node.contains(post)
+      && (!post || node.getRootNode() !== document || !!(post.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING));
+    if (event.composedPath().some(node => node instanceof HTMLElement && (node.isContentEditable || node.matches('input,textarea,select,[contenteditable="true"],[role="menu"]')
+      || node.matches(dialogSelector) && blocksPost(node)))) return;
+    if ([...document.querySelectorAll(dialogSelector)].some(blocksPost)
+      || [...document.querySelectorAll('[role="menu"],[data-ft-owned="word-popup"],:popover-open')].some(isAvailable)) return;
     // Consume Escape before the host handles it too; only the native back click
     // should navigate, otherwise one keypress can trigger two route changes.
     event.preventDefault(); event.stopImmediatePropagation(); this.viewport?.restore(); back.click();
@@ -136,7 +154,7 @@ export class XLayout {
     this.images?.destroy();
     this.ads.destroy();
     this.observer?.disconnect(); this.work?.destroy(); this.restoreIcons(); this.toggle?.remove(); this.brand?.remove();
-    document.removeEventListener('keydown', this.exitPost, true);
+    window.removeEventListener('keydown', this.exitPost, true);
     window.removeEventListener('popstate', this.onRoute);
     this.logo?.removeAttribute('data-ft-x-native-logo'); this.rail?.removeAttribute('data-ft-x-rail');
     for (const node of this.labels) node.removeAttribute('data-ft-x-nav-label'); this.labels.clear();

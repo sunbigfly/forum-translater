@@ -1,6 +1,8 @@
 import { normalizeVocabulary, type VocabularyWord } from '../vocabulary';
 
 const CACHE = 'ft:combined-vocabulary:v1';
+const EMPTY_TTL = 60_000;
+const WORDS_TTL = 30 * 86400000;
 interface Part { words: VocabularyWord[]; complete: boolean }
 interface Post { expires: number; parts: Map<string, Part>; order: string[] }
 /** Persist and publish vocabulary across cached text and DOM remounts. */
@@ -15,6 +17,8 @@ export class CombinedVocabulary {
       for (const part of entry[2]) if (Array.isArray(part) && typeof part[0] === 'string' && Array.isArray(part[1])) {
         parts.set(part[0], { words: (part[1] as unknown[]).filter((word): word is VocabularyWord => !!word && typeof word === 'object' && 'word' in word && typeof word.word === 'string'), complete: true });
       }
+      // Discard legacy empty results that were stored with the full word TTL.
+      if (![...parts.values()].some(part => part.words.length) && entry[1] > Date.now() + EMPTY_TTL) continue;
       this.posts.set(entry[0], { expires: entry[1], parts, order: [...parts.values()].flatMap(part => part.words.map(word => word.word.toLowerCase())) });
     }
   }
@@ -40,10 +44,13 @@ export class CombinedVocabulary {
   publish(source: string, section: string, raw: unknown[], complete: boolean): void {
     const key = this.key(source);
     const before = JSON.stringify(this.values(source));
-    const post = this.posts.get(key) ?? { expires: Date.now() + 30 * 86400000, parts: new Map<string, Part>(), order: [] };
+    const now = Date.now();
+    const previous = this.posts.get(key);
+    const post = previous && previous.expires > now ? previous : { expires: now + WORDS_TTL, parts: new Map<string, Part>(), order: [] };
     const words = normalizeVocabulary(source, raw);
     for (const word of words) if (!post.order.includes(word.word.toLowerCase())) post.order.push(word.word.toLowerCase());
     post.parts.set(section, { words, complete }); this.posts.set(key, post);
+    if (complete) post.expires = now + ([...post.parts.values()].some(part => part.complete && part.words.length) ? WORDS_TTL : EMPTY_TTL);
     const result = this.values(source);
     if (JSON.stringify(result) !== before) for (const callback of this.listeners.get(key) ?? []) callback(result);
     if (complete) {

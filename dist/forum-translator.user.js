@@ -3,7 +3,7 @@
 // @name:en      Forum Translator
 // @description:en Translate Reddit and X paragraph by paragraph, learn advanced vocabulary, and resize media proportionally.
 // @namespace    sunbigfly/forum-translater
-// @version      0.2.15
+// @version      0.2.16
 // @description  逐段翻译 Reddit 与 X，提取六级及以上词汇，支持流式译文、单词收藏和 X 图片视频等比缩放。
 // @homepageURL  https://github.com/sunbigfly/forum-translater
 // @supportURL   https://github.com/sunbigfly/forum-translater/issues
@@ -837,7 +837,10 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
   function applyTranslationVisualState(target, plan, visualState) {
     const { index } = plan;
     target.classList.remove("hnr-translation-section", "is-loading", "is-streaming", "is-failed");
-    if (!visualState?.pending.has(index)) return;
+    if (!visualState?.pending.has(index)) {
+      target.removeAttribute("data-ft-translation-lines");
+      return;
+    }
     target.classList.add("hnr-translation-section");
     if (visualState.failed.has(index)) {
       target.classList.add("is-failed");
@@ -3964,6 +3967,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
 
   // src/translation/combined-vocabulary.ts
   var CACHE2 = "ft:combined-vocabulary:v1";
+  var EMPTY_TTL = 6e4;
+  var WORDS_TTL = 30 * 864e5;
   var CombinedVocabulary = class {
     constructor(namespace) {
       this.namespace = namespace;
@@ -3974,6 +3979,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         for (const part of entry[2]) if (Array.isArray(part) && typeof part[0] === "string" && Array.isArray(part[1])) {
           parts.set(part[0], { words: part[1].filter((word) => !!word && typeof word === "object" && "word" in word && typeof word.word === "string"), complete: true });
         }
+        if (![...parts.values()].some((part) => part.words.length) && entry[1] > Date.now() + EMPTY_TTL) continue;
         this.posts.set(entry[0], { expires: entry[1], parts, order: [...parts.values()].flatMap((part) => part.words.map((word) => word.word.toLowerCase())) });
       }
     }
@@ -4008,11 +4014,14 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     publish(source, section, raw, complete) {
       const key = this.key(source);
       const before = JSON.stringify(this.values(source));
-      const post = this.posts.get(key) ?? { expires: Date.now() + 30 * 864e5, parts: /* @__PURE__ */ new Map(), order: [] };
+      const now = Date.now();
+      const previous = this.posts.get(key);
+      const post = previous && previous.expires > now ? previous : { expires: now + WORDS_TTL, parts: /* @__PURE__ */ new Map(), order: [] };
       const words2 = normalizeVocabulary(source, raw);
       for (const word of words2) if (!post.order.includes(word.word.toLowerCase())) post.order.push(word.word.toLowerCase());
       post.parts.set(section, { words: words2, complete });
       this.posts.set(key, post);
+      if (complete) post.expires = now + ([...post.parts.values()].some((part) => part.complete && part.words.length) ? WORDS_TTL : EMPTY_TTL);
       const result = this.values(source);
       if (JSON.stringify(result) !== before) for (const callback of this.listeners.get(key) ?? []) callback(result);
       if (complete) {
@@ -6399,6 +6408,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
 
   // src/x-layout.ts
   var launchers = '[data-testid="GrokDrawer"],[data-testid="DMDrawer"],button[aria-label*="Grok"],[role="button"][aria-label*="Grok"],a[href="/i/grok"],[aria-label="Chat"],[aria-label="聊天"],[aria-label="Messages"],[aria-label="私信"]';
+  var dialogSelector = '[role="dialog"],dialog[open]';
+  var primaryColumn = '[data-testid="primaryColumn"]';
+  var isAvailable = (node2) => !node2.closest('[hidden],[inert],[aria-hidden="true"]');
   var XLayout = class {
     constructor(settings, save) {
       this.settings = settings;
@@ -6450,7 +6462,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         this.work?.render("ads", () => this.ads.reconcile(this.settings.xHideAds), 150);
       });
       this.observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-label", "data-testid"] });
-      document.addEventListener("keydown", this.exitPost, true);
+      window.addEventListener("keydown", this.exitPost, true);
       window.addEventListener("popstate", this.onRoute);
       this.update(settings);
     }
@@ -6543,12 +6555,24 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.viewport?.reconcile();
     };
     exitPost = (event) => {
-      if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing || !isXPostPath(location.pathname ?? "") || document.fullscreenElement) return;
-      const post = document.querySelector("[data-ft-x-native-post]");
-      if (event.composedPath().some((node2) => node2 instanceof HTMLElement && (node2.isContentEditable || node2.matches('input,textarea,select,[contenteditable="true"],[role="menu"]') || node2.matches('dialog,[role="dialog"]') && node2 !== post && !node2.contains(post)))) return;
-      if ([...document.querySelectorAll('[role="dialog"],dialog[open]')].some((node2) => node2 !== post && !node2.contains(post)) || document.querySelector('[role="menu"],[data-ft-owned="word-popup"],:popover-open')) return;
-      const back = (post ?? document).querySelector('[data-testid="primaryColumn"] [data-testid="app-bar-back"]');
+      if (event.key !== "Escape" || event.repeat || event.defaultPrevented || event.isComposing || document.fullscreenElement) return;
+      const path = location.pathname ?? "";
+      const postRoute = isXPostPath(path);
+      if (!postRoute && !/^\/(?:messages|i\/chat)(?:\/|$)/.test(path)) return;
+      const backs = [...document.querySelectorAll('[data-testid="app-bar-back"]')].filter((button2) => isAvailable(button2) && !button2.matches(':disabled,[aria-disabled="true"]'));
+      const modalBack = backs.filter((button2) => {
+        const dialog = button2.closest(dialogSelector);
+        if (!dialog) return false;
+        if (dialog.hasAttribute("data-ft-x-native-post")) return true;
+        const column = button2.closest(primaryColumn);
+        return !!column && [...column.querySelectorAll('article[data-testid="tweet"]')].some((tweet) => tweet.closest(dialogSelector) === dialog);
+      }).at(-1);
+      const back = modalBack ?? (postRoute ? backs.find((button2) => button2.closest(primaryColumn) && !button2.closest(dialogSelector)) : void 0);
       if (!back) return;
+      const post = modalBack?.closest(dialogSelector) ?? null;
+      const blocksPost = (node2) => isAvailable(node2) && node2 !== post && !node2.contains(post) && (!post || node2.getRootNode() !== document || !!(post.compareDocumentPosition(node2) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (event.composedPath().some((node2) => node2 instanceof HTMLElement && (node2.isContentEditable || node2.matches('input,textarea,select,[contenteditable="true"],[role="menu"]') || node2.matches(dialogSelector) && blocksPost(node2)))) return;
+      if ([...document.querySelectorAll(dialogSelector)].some(blocksPost) || [...document.querySelectorAll('[role="menu"],[data-ft-owned="word-popup"],:popover-open')].some(isAvailable)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       this.viewport?.restore();
@@ -6565,7 +6589,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.restoreIcons();
       this.toggle?.remove();
       this.brand?.remove();
-      document.removeEventListener("keydown", this.exitPost, true);
+      window.removeEventListener("keydown", this.exitPost, true);
       window.removeEventListener("popstate", this.onRoute);
       this.logo?.removeAttribute("data-ft-x-native-logo");
       this.rail?.removeAttribute("data-ft-x-rail");

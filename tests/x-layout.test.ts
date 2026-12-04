@@ -67,6 +67,29 @@ it('consumes post Escape before host shortcuts can navigate a second time', () =
     document.removeEventListener('keydown', laterCaptureShortcut, true);
   }
 });
+it.each(['/someone/status/123', '/messages/42', '/i/chat/thread'])('closes the unmarked Post opened from Messages at %s', pathname => {
+  vi.stubGlobal('location', { hostname: 'x.com', pathname });
+  document.body.innerHTML = `
+    <div role="dialog" data-testid="DMDrawer">
+      <div data-testid="primaryColumn"><button data-testid="app-bar-back">Messages back</button></div>
+    </div>
+    <div role="dialog"><div role="dialog" id="post">
+      <main data-testid="primaryColumn"><button data-testid="app-bar-back">Posts back</button>
+      <article data-testid="tweet"><div data-testid="tweetText">Shared post</div></article></main>
+    </div></div>`;
+  const backs = [...document.querySelectorAll('button')];
+  const messages = vi.fn(); const post = vi.fn();
+  backs[0]?.addEventListener('click', messages); backs[1]?.addEventListener('click', post);
+  layout = new XLayout(DEFAULTS, vi.fn());
+  const escape = (): KeyboardEvent => new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  const overlay = document.createElement('div'); overlay.setAttribute('role', 'dialog'); document.body.append(overlay);
+  document.dispatchEvent(escape()); expect(post).not.toHaveBeenCalled();
+  overlay.remove();
+  const event = escape(); document.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true); expect(post).toHaveBeenCalledOnce(); expect(messages).not.toHaveBeenCalled();
+  document.querySelector('#post')?.parentElement?.remove();
+  document.dispatchEvent(escape()); expect(messages).not.toHaveBeenCalled();
+});
 it.each(['/someone/status/123', '/i/web/status/123', '/i/thread/123'])('closes a native Post modal at %s on Escape while respecting nested dialogs and editors', pathname => {
   vi.stubGlobal('location', { hostname: 'x.com', pathname });
   document.body.innerHTML = '<main data-testid="primaryColumn"><button data-testid="app-bar-back">Feed back</button></main><div role="dialog"><div role="dialog" data-ft-x-native-post><div data-testid="primaryColumn"><button data-testid="app-bar-back">Post back</button><input></div></div></div>';

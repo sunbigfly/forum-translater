@@ -22,9 +22,12 @@ it('preserves other sections and placeholders through streaming, completion and 
   const values = new Map<number, string>(); const pending = new Set([0, 1]); const streaming = new Set<number>(); const failed = new Set<number>();
   renderer.render(values, { pending, streaming, failed });
   const paragraphs = [...output.querySelectorAll('p')]; const placeholder = paragraphs[1]?.firstChild;
+  expect(paragraphs[0]?.hasAttribute('data-ft-translation-lines')).toBe(true);
   values.set(0, '第一段'); streaming.add(0); renderer.render(values, { pending, streaming, failed });
   expect(output.querySelectorAll('p')[0]).toBe(paragraphs[0]); expect(paragraphs[1]?.firstChild).toBe(placeholder);
+  expect(paragraphs[0]?.hasAttribute('data-ft-translation-lines')).toBe(true);
   pending.delete(0); streaming.delete(0); renderer.render(values, { pending, streaming, failed });
+  expect(paragraphs[0]?.hasAttribute('data-ft-translation-lines')).toBe(false);
   const completed = paragraphs[0]?.firstChild;
   failed.add(1); renderer.render(values, { pending, streaming, failed });
   expect(paragraphs[1]?.querySelector('.hnr-translation-failure')).not.toBeNull(); expect(paragraphs[0]?.firstChild).toBe(completed);
@@ -33,6 +36,7 @@ it('preserves other sections and placeholders through streaming, completion and 
   values.set(1, '第二段 ⟦0⟧'); pending.delete(1); renderer.render(values, { pending, streaming, failed });
   expect(paragraphs[0]?.firstChild).toBe(completed); expect(paragraphs[1]?.querySelector('a')?.href).toBe('https://example.com/');
   expect(output.querySelector('.hnr-translation-placeholder')).toBeNull();
+  expect(output.querySelector('[data-ft-translation-lines]')).toBeNull();
 });
 
 describe("translation text", () => {

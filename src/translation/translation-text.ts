@@ -154,7 +154,10 @@ export function applyTranslationVisualState(
 ): void {
   const { index } = plan;
   target.classList.remove('hnr-translation-section', 'is-loading', 'is-streaming', 'is-failed');
-  if (!visualState?.pending.has(index)) return;
+  if (!visualState?.pending.has(index)) {
+    target.removeAttribute('data-ft-translation-lines');
+    return;
+  }
   target.classList.add("hnr-translation-section");
   if (visualState.failed.has(index)) {
     target.classList.add("is-failed");
