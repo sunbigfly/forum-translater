@@ -31,6 +31,23 @@ it('checks the actual X Web ad marker or attachment and collapses only its navig
   expect(document.querySelector('[data-ft-x-ad]')).toBeNull();
 });
 
+it('recognizes a promoted header or tracked carousel without matching a name, quote or ordinary link', () => {
+  const header = (name: string, label: string) => `<div><div class="x-middot-group"><a>${name}</a></div>
+    <div><a>${label}</a><button aria-haspopup="menu">More</button></div></div>`;
+  const card = '<div class="group/slides"><a href="https://example.com/product?twclid=123&utm_content=carousel">Product</a></div>';
+  const time = '<a id="p-time" href="/a/status/1">Yesterday</a>';
+  const cases = [
+    header('Shop', '广告') + card, header('Shop', 'Ad'), card,
+    '<article>' + time + '</article>' + card,
+    header('Ad', ''), '<article>' + header('Shop', '广告') + card + '</article>',
+    time + card, '<div dir="auto" lang="en" class="whitespace-pre-wrap">' + card + '</div>',
+    card.replace('?twclid=', '?tag=twclid='),
+  ];
+  document.body.innerHTML = cases.map(body => `<div data-navigation-stop><article>${body}</article></div>`).join('');
+  expect([...document.querySelectorAll('[data-navigation-stop] > article')].map(isXAd))
+    .toEqual([true, true, true, true, false, false, false, false, false]);
+});
+
 it('hides only the ad cell and restores it when the virtualized cell is reused or disabled', () => {
   document.body.innerHTML = `<div data-testid="primaryColumn"><div data-testid="cellInnerDiv">${post('广告', 'Paid')}</div><div data-testid="cellInnerDiv">${post('', 'Normal')}</div></div>`;
   const ads = new XAds(); ads.reconcile(true);

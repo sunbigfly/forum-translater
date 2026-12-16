@@ -3,7 +3,7 @@
 // @name:en      Forum Translator
 // @description:en Translate Reddit and X paragraph by paragraph, learn advanced vocabulary, and resize media proportionally.
 // @namespace    sunbigfly/forum-translater
-// @version      0.2.24
+// @version      0.2.25
 // @description  逐段翻译 Reddit 与 X，提取六级及以上词汇，支持流式译文、单词收藏和 X 图片视频等比缩放。
 // @homepageURL  https://github.com/sunbigfly/forum-translater
 // @supportURL   https://github.com/sunbigfly/forum-translater/issues
@@ -6615,17 +6615,28 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   };
 
   // src/x-ads.ts
+  var adLabel = /^(广告|廣告|推广|推廣|Ad|Promoted|Sponsored)$/i;
+  var headerActions = ".x-middot-group ~ div";
   function hasAdCard(article) {
     const own = (node2) => node2.closest("article") === article && !node2.closest(`${X_TEXT},[data-ft-owned]`);
     for (const label of article.querySelectorAll('[id$="-promoted"]')) {
       if (own(label) && label.textContent?.trim()) return true;
     }
-    if (article.querySelector('a[id$="-time"],a[aria-current="page"][href*="/status/"]')) return false;
+    for (const actions of article.querySelectorAll(headerActions)) {
+      if (!own(actions) || !actions.querySelector('button[aria-haspopup="menu"]')) continue;
+      for (const label of actions.querySelectorAll("a,span,div")) {
+        if (!label.closest("button") && adLabel.test(label.textContent?.trim() ?? "") && own(label)) return true;
+      }
+    }
+    for (const time of article.querySelectorAll('a[id$="-time"],a[aria-current="page"][href*="/status/"]')) {
+      if (own(time)) return false;
+    }
+    for (const link2 of article.querySelectorAll('a[href*="twclid="]')) {
+      if (!own(link2) || !link2.closest('[id$="-attachments"],[class~="group/slides"],.snap-center')) continue;
+      if (/^https?:$/.test(link2.protocol) && new URL(link2.href).searchParams.get("twclid")) return true;
+    }
     for (const card of article.querySelectorAll('[id$="-attachments"]')) {
       if (!own(card)) continue;
-      for (const link2 of card.querySelectorAll('a[href*="twclid="]')) {
-        if (own(link2) && /^https?:$/.test(link2.protocol) && new URL(link2.href).searchParams.get("twclid")) return true;
-      }
       for (const label of card.querySelectorAll("span,div,a")) {
         if (label.childElementCount) continue;
         if (/^(?:Ad from\s+[\w.-]+\.[a-z]{2,}|(?:来自|來自)\s*[\w.-]+\.[a-z]{2,}\s*的(?:廣告|广告))$/i.test(label.textContent?.trim() ?? "") && own(label)) return true;
@@ -6638,7 +6649,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     const candidates = article.querySelectorAll('[data-testid="promotedIndicator"],span');
     for (const marker2 of candidates) {
       const promoted = marker2.matches('[data-testid="promotedIndicator"]');
-      if (!promoted && !/^(广告|廣告|推广|推廣|Ad|Promoted|Sponsored)$/i.test(marker2.textContent?.trim() ?? "")) continue;
+      if (!promoted && !adLabel.test(marker2.textContent?.trim() ?? "")) continue;
       if (marker2.closest("article") !== article || marker2.closest(`${X_TEXT},[data-testid="User-Name"],[data-ft-owned],a,time`)) continue;
       if (promoted) return true;
       for (let header = marker2.parentElement; header && header !== article; header = header.parentElement) {
@@ -6656,7 +6667,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       for (const record3 of records) {
         const target = record3.target instanceof Element ? record3.target : record3.target.parentElement;
         if (!target?.isConnected || record3.attributeName === "src" || record3.attributeName === "aria-label" || isOwnedMutation(record3)) continue;
-        if (record3.type === "characterData" && !target.closest('[id$="-promoted"],[id$="-attachments"],[data-testid="tweet"]')) continue;
+        if (record3.attributeName === "data-ft-x-ad" && target.hasAttribute("data-ft-x-ad")) continue;
+        if (record3.type === "characterData" && !target.closest(`[id$="-promoted"],[id$="-attachments"],[data-testid="tweet"],${headerActions}`)) continue;
         const row = target.closest('[data-navigation-stop],[data-testid="cellInnerDiv"]') ?? target.closest("[data-ft-x-ad]");
         if (row) roots.add(row);
         else if (record3.type === "attributes") roots.add(target.closest("article") ?? target);
@@ -7235,7 +7247,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         childList: true,
         subtree: true,
         characterData: true,
-        attributeFilter: ["aria-label", "data-testid", "src", "id", "href", "data-navigation-stop", "aria-current"]
+        attributeFilter: ["aria-label", "data-testid", "src", "id", "href", "data-navigation-stop", "aria-current", "data-ft-x-ad"]
       });
       window.addEventListener("keydown", this.exitPost, true);
       window.addEventListener("popstate", this.onRoute);

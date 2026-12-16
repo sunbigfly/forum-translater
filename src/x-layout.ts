@@ -73,7 +73,7 @@ export class XLayout {
       this.work?.render('navigation', () => this.scanNavigation(), 150);
     });
     this.observer.observe(document.body, { childList: true, subtree: true, characterData: true,
-      attributeFilter: ['aria-label', 'data-testid', 'src', 'id', 'href', 'data-navigation-stop', 'aria-current'] });
+      attributeFilter: ['aria-label', 'data-testid', 'src', 'id', 'href', 'data-navigation-stop', 'aria-current', 'data-ft-x-ad'] });
     window.addEventListener('keydown', this.exitPost, true);
     window.addEventListener('popstate', this.onRoute);
     this.update(settings);

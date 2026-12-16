@@ -106,6 +106,9 @@ it('collapses ads before scroll idle and releases recycled rows as soon as the a
   const [first, second] = main.children;
   expect(first?.hasAttribute('data-ft-x-ad')).toBe(true);
   expect(second?.hasAttribute('data-ft-x-ad')).toBe(false);
+  first!.removeAttribute('data-ft-x-ad');
+  await Promise.resolve();
+  expect(first?.hasAttribute('data-ft-x-ad')).toBe(true);
   main.querySelector('#b-attachments span')!.firstChild!.nodeValue = 'Ad from example.com';
   await Promise.resolve();
   expect(main.querySelectorAll('[data-ft-x-ad]')).toHaveLength(2);
@@ -114,6 +117,7 @@ it('collapses ads before scroll idle and releases recycled rows as soon as the a
   expect(first?.hasAttribute('data-ft-x-ad')).toBe(false);
   expect(second?.hasAttribute('data-ft-x-ad')).toBe(true);
   layout.update({ ...DEFAULTS, xHideAds: false });
+  await Promise.resolve();
   expect(main.querySelector('[data-ft-x-ad]')).toBeNull();
 });
 
