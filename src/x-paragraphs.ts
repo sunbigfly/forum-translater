@@ -15,7 +15,12 @@ export function xParagraphs(root: HTMLElement): XParagraphs | undefined {
   }
   const bounds: [number, number][] = []; const gaps: [number, number][] = [];
   let start = 0;
-  for (const match of text.matchAll(/\n[\t \r]*\n(?:[\t \r]*\n)*/g)) { bounds.push([start, match.index]); start = match.index + match[0].length; gaps.push([match.index, start]); }
+  // Blank lines may contain ideographic spaces (U+3000) or non-breaking spaces.
+  for (const match of text.matchAll(/\n(?:[^\S\n]*\n)+/g)) {
+    bounds.push([start, match.index]);
+    start = match.index + match[0].length;
+    gaps.push([match.index, start]);
+  }
   bounds.push([start, text.length]);
   const paragraphs = bounds.filter(([from, to]) => text.slice(from, to).trim());
   if (paragraphs.length < 2) return;

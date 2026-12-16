@@ -1,8 +1,60 @@
-import { X_COLUMN, X_POST, X_TEXT } from './x-dom';
+import { X_COLUMN, X_POST, X_TEXT, X_WEB_COLUMN } from './x-dom';
 const DEFAULT_WIDTH = 420;
+const X_VIDEO = 'video,[data-testid="videoPlayer"],[data-testid="videoComponent"],img[src*="pbs.twimg.com/amplify_video_thumb/"],img[src*="pbs.twimg.com/ext_tw_video_thumb/"],img[src*="pbs.twimg.com/tweet_video_thumb/"]';
+const TILE = '.overflow-x-auto > .snap-center';
+const GALLERY_SIZE = 'ft:x-gallery-height:v1';
+const GALLERY_HEIGHT = '--ft-x-gallery-height';
+
+function updateTileRatio(tile: HTMLElement): void {
+  const video = tile.querySelector('video');
+  const image = tile.querySelector<HTMLImageElement>('img[src*="pbs.twimg.com/media/"]');
+  const width = video ? video.videoWidth : Number(image?.getAttribute('width')) || image?.naturalWidth;
+  const height = video ? video.videoHeight : Number(image?.getAttribute('height')) || image?.naturalHeight;
+  const fallback = video?.closest<HTMLElement>('[role="group"]')?.style.aspectRatio || tile.style.aspectRatio;
+  const [w, h = 1] = fallback.split('/').map(Number);
+  const ratio = width && height ? width / height : Number(w) / h;
+  const value = Number.isFinite(ratio) && ratio > 0 ? String(ratio) : '1';
+  if (tile.style.getPropertyValue('--ft-ratio') !== value) tile.style.setProperty('--ft-ratio', value);
+}
+const X_IMAGE = 'img[src*="pbs.twimg.com/media/"],img[data-testid="card_img"],[data-testid="card.layoutLarge.media"] img';
+
+// X Web puts its portrait width cap on the outer aspect-ratio box. The
+// nested player can have its own ratio and role="group" for playback controls.
+function webMediaFrame(player: HTMLElement): HTMLElement | undefined {
+  // The initial detail view precedes X's data-navigation-stop wrapper.
+  const post = player.closest(`:is([data-navigation-stop],${X_WEB_COLUMN}) article`);
+  if (!post) return;
+  const slides = player.closest<HTMLElement>('[class~="group/slides"]');
+  if (slides && post.contains(slides)) {
+    // Keep the native scroller at post width. Each tile owns its controls,
+    // even when the same row contains both photos and videos.
+    const tile = player.closest<HTMLElement>(TILE);
+    if (tile && slides.contains(tile) && !tile.querySelector(X_TEXT)) return tile;
+    // A percentage spacer (sometimes calc()) controls the whole gallery.
+    // Other carousels take their height directly from the slides.
+    const spacer = slides.closest<HTMLElement>('[style*="padding-bottom"]');
+    const child = spacer?.style.paddingBottom.includes('%') && post.contains(spacer) ? spacer : slides;
+    const group = child.parentElement;
+    if (group && group !== post && !group.querySelector(X_TEXT)
+      && [...group.children].every(item => item === child || item.matches('[data-ft-owned="video-resize"]'))) return group;
+  }
+  let frame: HTMLElement | undefined;
+  for (let node = player.parentElement; node && node !== post; node = node.parentElement) {
+    if (!node.style.aspectRatio) continue;
+    if (node.querySelector(X_TEXT)) break;
+    frame = node;
+  }
+  // Link cards paint the border/background on a full-width anchor. Keep
+  // its caption outside the resize area and the border against the image.
+  const link = frame?.parentElement;
+  if (link?.matches('a.overflow-hidden') && link.firstElementChild === frame
+    && [...link.children].every(item => item === frame || item.matches('[data-ft-owned="video-resize"]'))) return link;
+  return frame;
+}
 
 export class XVideoResize {
   private roots = new Map<HTMLElement, HTMLElement>();
+  private pendingFrames = new Set<HTMLElement>();
   private parents = new WeakMap<HTMLElement, HTMLElement | null>();
   private cancelDrag: (() => void) | undefined;
   private width = DEFAULT_WIDTH;
@@ -15,6 +67,7 @@ export class XVideoResize {
     if (document.fullscreenElement || this.kind !== 'video' || this.site !== 'x') return;
     root.style.removeProperty('--ft-media-fit-width');
     if (this.automatic()) return;
+    if (root.matches(TILE)) return;
     const player = root.querySelector<HTMLElement>('[data-testid="videoPlayer"],video');
     if (!player) return;
     const content = player.getBoundingClientRect(); const frame = root.getBoundingClientRect();
@@ -24,9 +77,16 @@ export class XVideoResize {
     root.style.setProperty('--ft-media-fit-width', `${Math.ceil(content.width + border)}px`);
   }
 
+  private releaseRatio(root: HTMLElement): void {
+    // A video can replace a thumbnail in the same tile before the image
+    // controller retires its handles. Keep the new owner's measurement.
+    if (!root.matches('[data-ft-image-resizable],[data-ft-video-resizable]')) root.style.removeProperty('--ft-ratio');
+  }
+
   private unwatch(root: HTMLElement): void {
     this.contentListeners.get(root)?.(); this.contentListeners.delete(root);
     root.style.removeProperty('--ft-media-fit-width');
+    this.releaseRatio(root);
   }
 
   private readonly sizeKey: string;
@@ -38,9 +98,47 @@ export class XVideoResize {
     this.attribute = `data-ft-${kind}-resizable`;
     const saved: unknown = GM_getValue(this.sizeKey, DEFAULT_WIDTH);
     if (typeof saved === 'number' && Number.isFinite(saved)) this.width = Math.max(180, Math.min(2400, saved));
-    this.applyWidth(this.width);
+    this.restoreWidth();
     window.addEventListener('resize', this.onViewportChange);
     this.coarsePointer?.addEventListener('change', this.onViewportChange);
+  }
+
+  get savedWidth(): number { return this.width; }
+  saveWidth(width: number): void {
+    if (!Number.isFinite(width)) return;
+    this.width = Math.max(180, Math.min(2400, width));
+    this.applyWidth(this.width);
+    GM_setValue(this.sizeKey, this.width);
+  }
+
+  // Restore the relevant size before paint, including posters before playback.
+  prepareMedia(records: MutationRecord[]): void {
+    if (this.site !== 'x') return;
+    const selector = this.kind === 'video' ? X_VIDEO : X_IMAGE;
+    const prepare = (media: HTMLElement): void => {
+      if (!media.closest(X_COLUMN) || media.closest('[data-ft-owned]')) return;
+      const frame = webMediaFrame(media);
+      if (!frame || frame.hasAttribute(this.attribute)) return;
+      if (this.kind === 'image' && (frame.closest('[data-ft-video-resizable]') || frame.querySelector(X_VIDEO))) return;
+      if (frame.matches(TILE)) updateTileRatio(frame);
+      frame.setAttribute(this.attribute, '');
+      this.pendingFrames.add(frame);
+    };
+    for (const record of records) {
+      if (record.attributeName === 'src' && record.target instanceof HTMLImageElement && record.target.matches(selector)) prepare(record.target);
+      for (const node of record.addedNodes) {
+        if (!(node instanceof HTMLElement) || !node.isConnected || node.closest('[data-ft-owned]')) continue;
+        if (node.matches(selector)) prepare(node);
+        for (const media of node.querySelectorAll<HTMLElement>(selector)) prepare(media);
+      }
+    }
+  }
+
+  private clearPending(keep?: Set<HTMLElement>): void {
+    for (const frame of this.pendingFrames) if (!keep?.has(frame)) {
+      frame.removeAttribute(this.attribute); this.releaseRatio(frame);
+    }
+    this.pendingFrames.clear();
   }
 
   reconcile(mediaRoots?: Iterable<HTMLElement>): void {
@@ -51,13 +149,20 @@ export class XVideoResize {
         controls.remove(); root.removeAttribute(this.attribute); this.unwatch(root); this.roots.delete(root);
       }
     }
-    const selector = this.kind === 'video' ? '[data-testid="videoPlayer"],video' : '[data-testid="tweetPhoto"],img[src*="pbs.twimg.com/media/"],img[data-testid="card_img"],[data-testid="card.layoutLarge.media"] img';
+    const selector = this.kind === 'video' ? X_VIDEO : `[data-testid="tweetPhoto"],${X_IMAGE}`;
     const articleContent = '[data-testid="twitterArticleRichTextView"],[data-testid="longformRichTextComponent"],[data-block="true"]';
     const containsPost = (node: HTMLElement): boolean => node.matches(articleContent) || [...node.querySelectorAll(`${X_TEXT},[data-testid="User-Name"],[data-testid^="UserAvatar"],time,a[id$="-time"],[role="group"],${articleContent}`)]
       .some(item => !item.closest('[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-ft-owned]'));
     const desired = new Set<HTMLElement>(mediaRoots);
-    for (const player of mediaRoots ? [] : document.querySelectorAll<HTMLElement>(`${X_COLUMN} ${X_POST} :is(${selector})`)) {
+    const posts = `:is(${X_COLUMN} ${X_POST},${X_WEB_COLUMN} article)`;
+    for (const player of mediaRoots ? [] : document.querySelectorAll<HTMLElement>(`${posts} :is(${selector})`)) {
       if (this.kind === 'image' && player.closest('[data-ft-video-resizable],[data-testid="videoComponent"],[data-testid="videoPlayer"]')) continue;
+      const frame = webMediaFrame(player);
+      if (frame) {
+        if (this.kind === 'video' || !frame.querySelector(X_VIDEO)) desired.add(frame);
+        continue;
+      }
+      if (!player.closest(X_POST)) continue;
       const known = player.closest<HTMLElement>(`[${this.attribute}]`);
       if (known && this.roots.has(known) && this.parents.get(known) === known.parentElement
         && (desired.has(known) || !containsPost(known))) { desired.add(known); continue; }
@@ -72,9 +177,21 @@ export class XVideoResize {
       if (!root) continue;
       desired.add(root);
     }
+    this.clearPending(desired);
     for (const root of desired) {
+      const gallery = this.site === 'x' && root.matches(TILE);
+      if (gallery) updateTileRatio(root);
       if (this.roots.has(root)) continue;
       root.setAttribute(this.attribute, '');
+      const sizeProperty = gallery ? GALLERY_HEIGHT : this.widthProperty;
+      const saveSize = (size: number): void => {
+        if (gallery) {
+          document.documentElement.style.setProperty(GALLERY_HEIGHT, `${size}px`);
+          GM_setValue(GALLERY_SIZE, size);
+        } else {
+          this.saveWidth(size);
+        }
+      };
       const controls = document.createElement('div'); controls.dataset.ftOwned = 'video-resize';
       for (const edge of ['top', 'right', 'bottom', 'left'] as const) {
         const handle = document.createElement('button'); handle.type = 'button'; handle.dataset.edge = edge;
@@ -85,8 +202,9 @@ export class XVideoResize {
           if (this.automatic()) return;
           if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
           event.preventDefault(); event.stopPropagation();
-          this.width = this.clamp(root, root.getBoundingClientRect().width + (['ArrowRight', 'ArrowDown'].includes(event.key) ? 20 : -20));
-          this.applyWidth(this.width); GM_setValue(this.sizeKey, this.width);
+          const rect = root.getBoundingClientRect();
+          const delta = ['ArrowRight', 'ArrowDown'].includes(event.key) ? 20 : -20;
+          saveSize(gallery ? Math.max(135, Math.min(2400, rect.height + delta)) : this.clamp(root, rect.width + delta));
         };
         handle.onpointerdown = event => {
           if (event.button !== 0 || document.fullscreenElement || this.automatic() || event.pointerType === 'touch') return;
@@ -95,18 +213,19 @@ export class XVideoResize {
           if (!rect.width || !rect.height) return;
           // Measure before writing, then keep pointermove free of layout reads.
           const available = root.parentElement?.getBoundingClientRect().width || innerWidth;
-          const previousWidth = root.style.getPropertyValue(this.widthProperty);
-          const previousPriority = root.style.getPropertyPriority(this.widthProperty);
+          const preview = gallery ? root.parentElement! : root;
+          const previousWidth = preview.style.getPropertyValue(sizeProperty);
+          const previousPriority = preview.style.getPropertyPriority(sizeProperty);
           const fitWidth = root.style.getPropertyValue('--ft-media-fit-width');
-          let nextWidth = rect.width;
+          let nextSize = gallery ? rect.height : rect.width;
           let frame: number | undefined;
           const controller = new AbortController();
           controls.setAttribute('data-dragging', '');
           if (fitWidth) root.style.removeProperty('--ft-media-fit-width');
           const cleanup = (): void => {
             controller.abort(); if (frame !== undefined) cancelAnimationFrame(frame);
-            if (previousWidth) root.style.setProperty(this.widthProperty, previousWidth, previousPriority);
-            else root.style.removeProperty(this.widthProperty);
+            if (previousWidth) preview.style.setProperty(sizeProperty, previousWidth, previousPriority);
+            else preview.style.removeProperty(sizeProperty);
             if (fitWidth) root.style.setProperty('--ft-media-fit-width', fitWidth);
             controls.removeAttribute('data-dragging'); this.cancelDrag = undefined;
           };
@@ -115,20 +234,20 @@ export class XVideoResize {
           const move = (next: PointerEvent): void => {
             if (next.pointerId !== event.pointerId) return;
             const delta = edge === 'left' ? event.clientX - next.clientX : edge === 'right' ? next.clientX - event.clientX : (edge === 'top' ? event.clientY - next.clientY : next.clientY - event.clientY) * rect.width / rect.height;
-            nextWidth = this.clampAvailable(available, rect.width + delta);
+            nextSize = gallery ? Math.max(135, Math.min(2400, rect.height + delta * rect.height / rect.width))
+              : this.clampAvailable(available, rect.width + delta);
             frame ??= requestAnimationFrame(() => {
               frame = undefined;
               if (!root.isConnected || !root.contains(controls)) { cancel(); return; }
-              const value = `${nextWidth}px`;
-              if (root.style.getPropertyValue(this.widthProperty) !== value) root.style.setProperty(this.widthProperty, value);
+              const value = `${nextSize}px`;
+              if (preview.style.getPropertyValue(sizeProperty) !== value) preview.style.setProperty(sizeProperty, value);
             });
           };
           window.addEventListener('pointermove', move, { signal: controller.signal });
           window.addEventListener('pointerup', next => {
             if (next.pointerId !== event.pointerId) return;
             if (!root.isConnected || !root.contains(controls)) { cancel(); return; }
-            move(next); this.width = nextWidth; cleanup();
-            this.applyWidth(this.width); GM_setValue(this.sizeKey, this.width);
+            move(next); cleanup(); saveSize(nextSize);
           }, { signal: controller.signal });
           window.addEventListener('pointercancel', next => { if (next.pointerId === event.pointerId) cancel(); }, { signal: controller.signal });
           window.addEventListener('blur', cancel, { signal: controller.signal });
@@ -137,7 +256,12 @@ export class XVideoResize {
         controls.append(handle);
       }
       root.append(controls); this.roots.set(root, controls); this.parents.set(root, root.parentElement);
-      if (this.kind === 'video' && this.site === 'x') {
+      if (gallery) {
+        const event = this.kind === 'video' ? 'loadedmetadata' : 'load';
+        const update = (): void => updateTileRatio(root);
+        root.addEventListener(event, update, true);
+        this.contentListeners.set(root, () => root.removeEventListener(event, update, true));
+      } else if (this.kind === 'video' && this.site === 'x') {
         const fit = (): void => this.fitContent(root);
         // Only external changes trigger fitting. Observing the player's dimensions
         // while changing its parent's width creates a resize feedback loop.
@@ -164,6 +288,15 @@ export class XVideoResize {
   private clampAvailable(available: number, width: number): number {
     return Math.max(Math.min(180, available), Math.min(2400, available, width));
   }
+  restoreWidth(): void {
+    const style = document.documentElement.style;
+    if (this.site === 'x' && this.kind === 'image' && !style.getPropertyValue(this.widthProperty)) {
+      const height: unknown = GM_getValue(GALLERY_SIZE, null);
+      if (typeof height === 'number' && Number.isFinite(height) && height >= 135 && height <= 2400)
+        style.setProperty(GALLERY_HEIGHT, `${height}px`);
+    }
+    this.applyWidth(this.width);
+  }
   private applyWidth(width: number): void {
     const next = `${width}px`;
     if (document.documentElement.style.getPropertyValue(this.widthProperty) === next) return;
@@ -171,6 +304,8 @@ export class XVideoResize {
     this.refit();
   }
   destroy(): void {
+    if (this.site === 'x' && this.kind === 'image') document.documentElement.style.removeProperty(GALLERY_HEIGHT);
+    this.clearPending();
     window.removeEventListener('resize', this.onViewportChange);
     this.coarsePointer?.removeEventListener('change', this.onViewportChange);
     this.cancelDrag?.();

@@ -3,7 +3,7 @@
 // @name:en      Forum Translator
 // @description:en Translate Reddit and X paragraph by paragraph, learn advanced vocabulary, and resize media proportionally.
 // @namespace    sunbigfly/forum-translater
-// @version      0.2.21
+// @version      0.2.22
 // @description  逐段翻译 Reddit 与 X，提取六级及以上词汇，支持流式译文、单词收藏和 X 图片视频等比缩放。
 // @homepageURL  https://github.com/sunbigfly/forum-translater
 // @supportURL   https://github.com/sunbigfly/forum-translater/issues
@@ -37,11 +37,13 @@
 (() => {
   // src/x-dom.ts
   var X_POST = ':is(article[data-testid="tweet"],[data-navigation-stop] article)';
-  var X_WEB_TEXT = '[data-navigation-stop] article div[lang][dir="auto"].whitespace-pre-wrap';
+  var X_WEB_TEXT = '[data-navigation-stop] article div[dir="auto"].whitespace-pre-wrap:is([lang],.letterforms-chirp.text-body,.letterforms-chirp.text-lead,:has(> span[id$="-text"]))';
   var X_TEXT = `:is([data-testid="tweetText"],${X_WEB_TEXT})`;
-  var webColumn = 'main[class*="--x-main-column-width"]';
-  var X_COLUMN = `:is([data-testid="primaryColumn"],${webColumn})`;
-  var X_BACK = `[data-testid="app-bar-back"],${webColumn} button:is([aria-label="Back"],[aria-label="返回"]):not(article *)`;
+  var X_WEB_COLUMN = 'main[class*="--x-main-column-width"]';
+  var X_COLUMN = `:is([data-testid="primaryColumn"],${X_WEB_COLUMN})`;
+  var webBack = 'button:is([aria-label="Back"],[aria-label="返回"]):not(article *)';
+  var X_BACK = `[data-testid="app-bar-back"],${X_WEB_COLUMN} ${webBack}`;
+  var X_COLUMN_BACK = `[data-testid="app-bar-back"],${webBack}`;
   function postHref(article) {
     const timestamp = article.querySelector("time")?.closest("a");
     if (timestamp?.closest("article") === article) return timestamp.getAttribute("href") ?? "";
@@ -95,14 +97,14 @@
   }
   function sourceSnapshot(element, origins) {
     const result = element.ownerDocument.createElement("div");
-    const skip = `${EXCLUDE},[hidden],[aria-hidden="true"],script,style,button,select,form,svg,img,video,audio,iframe,[slot="post-media-container"],[slot="post-media"],[data-click-id="media"],shreddit-player,reddit-video-player,shreddit-gallery`;
+    const skip2 = `${EXCLUDE},[hidden],[aria-hidden="true"],script,style,button,select,form,svg,img,video,audio,iframe,[slot="post-media-container"],[slot="post-media"],[data-click-id="media"],shreddit-player,reddit-video-player,shreddit-gallery`;
     const allowed = /* @__PURE__ */ new Set(["p", "br", "ul", "ol", "li", "blockquote", "strong", "em", "b", "i", "s", "pre", "code", "kbd", "samp", "h1", "h2", "h3", "h4", "h5", "h6", "table", "tbody", "tr", "td", "th"]);
     function visit(node2, parent) {
       if (node2.nodeType === Node.TEXT_NODE) {
         parent.appendChild(element.ownerDocument.createTextNode(node2.textContent ?? ""));
         return;
       }
-      if (!(node2 instanceof Element) || node2.matches(skip)) return;
+      if (!(node2 instanceof Element) || node2.matches(skip2)) return;
       const tag = node2.localName;
       let clone = null;
       if (tag === "a") {
@@ -198,8 +200,8 @@
       const choice = settings[scope];
       if (choice.family) rules.push(`:where(${target},${target} *):not(:where(${excluded},:is(${excluded}) *)){font-family:${fontFamilyCss(choice.family)}!important}`);
       if (choice.size) {
-        const skip = scope === "body" ? `${excluded},h1,h2,h3,h4,h5,h6,.ft-translation-title,[data-ft-font="title"]` : excluded;
-        rules.push(`:where(${target},${target} *):not(:where(${skip},:is(${skip}) *)){font-size:${choice.size}px!important;line-height:1.6!important}`);
+        const skip2 = scope === "body" ? `${excluded},h1,h2,h3,h4,h5,h6,.ft-translation-title,[data-ft-font="title"]` : excluded;
+        rules.push(`:where(${target},${target} *):not(:where(${skip2},:is(${skip2}) *)){font-size:${choice.size}px!important;line-height:1.6!important}`);
       }
     }
     return rules.length ? `@layer ft-typography {${rules.join("\n")}}` : "";
@@ -219,7 +221,7 @@
   // src/settings.ts
   var TRANSLATION_THEMES = { quote: "淡灰引用", plain: "自然正文", weakening: "弱化译文", "dividing-line": "分隔线", underline: "下划线", highlight: "柔和高亮", paper: "纸张卡片" };
   var DEFAULT_REASONING_EFFORT = "none";
-  var DEFAULTS = { fonts: DEFAULT_FONTS, xHideAds: true, xCollapseSidebar: true, xHideFloatingIcons: true, xHideRightSidebar: true, translationTheme: "quote", translationOnly: false, enabled: true, title: true, body: true, comment: true, vocabulary: true, before: 600, after: 1200, provider: "google", ai: { baseUrl: "", apiKey: "", model: "", prompt: "", requestsPerMinute: 0, tokensPerMinute: 0, protocol: "auto", reasoningEffort: DEFAULT_REASONING_EFFORT, fastMode: false } };
+  var DEFAULTS = { fonts: DEFAULT_FONTS, xHideAds: true, xTranslateUI: true, xCollapseSidebar: true, xHideFloatingIcons: true, xHideRightSidebar: true, translationTheme: "quote", translationOnly: false, enabled: true, title: true, body: true, comment: true, vocabulary: true, before: 600, after: 1200, provider: "google", ai: { baseUrl: "", apiKey: "", model: "", prompt: "", requestsPerMinute: 0, tokensPerMinute: 0, protocol: "auto", reasoningEffort: DEFAULT_REASONING_EFFORT, fastMode: false } };
   function normalizeSettings(raw) {
     const value = { ...DEFAULTS, fonts: normalizeFonts(raw.fonts), ai: { ...DEFAULTS.ai } };
     value.ai.protocol = raw.ai?.protocol === "responses" || raw.ai?.protocol === "messages" ? raw.ai.protocol : "auto";
@@ -230,7 +232,7 @@
       const number = raw.ai?.[key];
       if (typeof number === "number" && Number.isFinite(number)) value.ai[key] = Math.max(0, Math.min(1e6, Math.round(number)));
     }
-    for (const key of ["enabled", "title", "body", "comment", "translationOnly", "vocabulary", "xCollapseSidebar", "xHideFloatingIcons", "xHideRightSidebar", "xHideAds"]) if (typeof raw[key] === "boolean") value[key] = raw[key];
+    for (const key of ["enabled", "title", "body", "comment", "translationOnly", "vocabulary", "xCollapseSidebar", "xHideFloatingIcons", "xHideRightSidebar", "xHideAds", "xTranslateUI"]) if (typeof raw[key] === "boolean") value[key] = raw[key];
     for (const key of ["before", "after"]) {
       const number = raw[key];
       if (typeof number === "number" && Number.isFinite(number)) value[key] = Math.min(5e3, Math.max(0, Math.round(number)));
@@ -298,16 +300,16 @@
     }
     const parts = post ? discover(post).filter((item) => item.element.closest(POST) === post) : [];
     const title = kind === "title" ? "" : original(parts.find((item) => item.kind === "title")?.element, 500);
-    const body = kind === "body" ? "" : original(parts.find((item) => item.kind === "body")?.element, 4e3);
+    const body2 = kind === "body" ? "" : original(parts.find((item) => item.kind === "body")?.element, 4e3);
     const parents = [];
     let parent = element.closest(COMMENT)?.parentElement?.closest(COMMENT);
     while (parent && parents.length < 2) {
-      const content = discover(parent).find((item) => item.kind === "comment" && item.element.closest(COMMENT) === parent);
-      const text2 = original(content?.element, 1200);
+      const content2 = discover(parent).find((item) => item.kind === "comment" && item.element.closest(COMMENT) === parent);
+      const text2 = original(content2?.element, 1200);
       if (text2) parents.unshift(text2);
       parent = parent.parentElement?.closest(COMMENT);
     }
-    return title || body || parents.length ? { title, body, parents } : void 0;
+    return title || body2 || parents.length ? { title, body: body2, parents } : void 0;
   }
 
   // node_modules/opencc-js/dist/esm/t2cn.js
@@ -1090,14 +1092,14 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
   function decodeResponseOutput(payload) {
     if (payload.status === "failed" || payload.status === "incomplete" || payload.stop_reason === "max_tokens" || payload.stop_reason === "refusal" || payload.error) throw responseFailure(payload.error, "AI 响应未完成");
     const parts = payload.type === "message" ? payload.content ?? [] : (payload.output ?? []).flatMap((item) => item.type === "message" ? item.content ?? [] : []);
-    const content = parts.flatMap((part) => (part.type === "output_text" || part.type === "text") && typeof part.text === "string" ? [part.text] : []).join("");
-    if (!content.trim()) {
+    const content2 = parts.flatMap((part) => (part.type === "output_text" || part.type === "text") && typeof part.text === "string" ? [part.text] : []).join("");
+    if (!content2.trim()) {
       throw new Error("AI 未返回文本结果");
     }
-    return content.trim();
+    return content2.trim();
   }
-  function decodeResponse(body) {
-    return decodeResponseOutput(JSON.parse(body));
+  function decodeResponse(body2) {
+    return decodeResponseOutput(JSON.parse(body2));
   }
   var ResponseStreamDecoder = class {
     constructor(onContent, onUsage) {
@@ -1115,9 +1117,9 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
     get content() {
       return this.#content;
     }
-    push(body, final = false) {
-      const chunk = body.startsWith(this.#received) ? body.slice(this.#received.length) : body;
-      this.#received = body.startsWith(this.#received) ? body : this.#received + body;
+    push(body2, final = false) {
+      const chunk = body2.startsWith(this.#received) ? body2.slice(this.#received.length) : body2;
+      this.#received = body2.startsWith(this.#received) ? body2 : this.#received + body2;
       this.#pending += chunk;
       for (; ; ) {
         const separator = /\r?\n\r?\n/.exec(this.#pending);
@@ -1133,10 +1135,10 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
       if (this.#failure) throw this.#failure;
       return this.#content;
     }
-    #publish(content) {
-      if (!content || content === this.#content) return;
-      this.#content = content;
-      this.onContent?.(content);
+    #publish(content2) {
+      if (!content2 || content2 === this.#content) return;
+      this.#content = content2;
+      this.onContent?.(content2);
     }
     #consumeEvent(event) {
       for (const line of event.split(/\r?\n/)) {
@@ -1298,22 +1300,22 @@ memoryExample为含word的典型易记英文例句，6–12词优先，简单日
         streamStarted = true;
         const reader = candidate.getReader();
         const decoder = new TextDecoder();
-        let body = "";
+        let body2 = "";
         try {
           while (!settled) {
             const chunk = await reader.read();
             if (chunk.done) break;
-            body += decoder.decode(chunk.value, { stream: true });
+            body2 += decoder.decode(chunk.value, { stream: true });
             metric.milestone("first-byte");
-            options.onprogress?.({ ...response, status: response.status || 200, responseText: body });
+            options.onprogress?.({ ...response, status: response.status || 200, responseText: body2 });
           }
           if (settled) {
             await reader.cancel();
             return;
           }
-          body += decoder.decode();
+          body2 += decoder.decode();
           streamFinished = true;
-          options.onload?.({ ...response, status: response.status || 200, responseText: body, response: void 0 });
+          options.onload?.({ ...response, status: response.status || 200, responseText: body2, response: void 0 });
         } catch {
           finish(() => reject(new Error("AI 流读取失败")));
         } finally {
@@ -1782,7 +1784,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   }
 
   // src/translation/provider.ts
-  function requestJson(url, signal, body, key) {
+  function requestJson(url, signal, body2, key) {
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
       let settled = false;
@@ -1803,14 +1805,14 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         handle?.abort();
       }, 25e3);
       const headers = {};
-      if (body !== void 0) headers["Content-Type"] = "application/json";
+      if (body2 !== void 0) headers["Content-Type"] = "application/json";
       if (key) headers.Authorization = `Bearer ${key}`;
       try {
         handle = GM_xmlhttpRequest({
-          method: body === void 0 ? "GET" : "POST",
+          method: body2 === void 0 ? "GET" : "POST",
           url,
           headers,
-          ...body === void 0 ? {} : { data: JSON.stringify(body) },
+          ...body2 === void 0 ? {} : { data: JSON.stringify(body2) },
           timeout: 25e3,
           anonymous: true,
           onload: (response) => finish(() => {
@@ -2201,9 +2203,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         const meanings = node("details", "", "wb-local-meaning");
         meanings.open = true;
         meanings.append(node("summary", "英汉释义 · ECDICT（离线）"), node("p", simplifiedChinese(local.meaning)));
-        const labels = { cet4: "CET4", cet6: "CET6", zk: "中考", gk: "高考", ky: "考研", ielts: "IELTS", toefl: "TOEFL", gre: "GRE" };
+        const labels2 = { cet4: "CET4", cet6: "CET6", zk: "中考", gk: "高考", ky: "考研", ielts: "IELTS", toefl: "TOEFL", gre: "GRE" };
         const tags = node("div", "", "wb-wordline");
-        for (const tag of local.tags) tags.append(node("span", labels[tag] ?? tag, "wb-badge"));
+        for (const tag of local.tags) tags.append(node("span", labels2[tag] ?? tag, "wb-badge"));
         meanings.append(tags);
         const forms = { p: "过去式", d: "过去分词", i: "现在分词", "3": "第三人称", s: "复数", r: "比较级", t: "最高级", "0": "原形" };
         const variants = local.exchange.split("/").flatMap((value) => {
@@ -2239,7 +2241,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       sourceTabs.setAttribute("aria-label", "词典来源");
       const panels = [learning, dictionary];
       const names = ["双语学习", "Wiktionary"];
-      const controls = names.map((name, index) => {
+      const controls2 = names.map((name, index) => {
         const tab = action(name, () => selectSource(index));
         tab.setAttribute("role", "tab");
         tab.id = `ft-wordbook-source-${index}`;
@@ -2255,7 +2257,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
             event.preventDefault();
             const next = event.key === "Home" ? 0 : event.key === "End" ? 1 : 1 - index;
             selectSource(next);
-            controls[next]?.focus();
+            controls2[next]?.focus();
           }
         };
         sourceTabs.append(tab);
@@ -2265,7 +2267,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         panels.forEach((panel, i2) => {
           panel.hidden = i2 !== index;
         });
-        controls.forEach((tab, i2) => {
+        controls2.forEach((tab, i2) => {
           tab.setAttribute("aria-selected", String(i2 === index));
           tab.tabIndex = i2 === index ? 0 : -1;
         });
@@ -2282,18 +2284,18 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           if (controller.signal.aborted) return;
           bilingual.replaceChildren(node("h3", "双语例句"));
           for (const example of result) {
-            const english = node("p");
+            const english2 = node("p");
             const escaped = word.word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             let offset = 0;
             for (const match of example.english.matchAll(new RegExp(`\\b${escaped}(?:s|es)?\\b`, "gi"))) {
-              english.append(example.english.slice(offset, match.index), node("mark", match[0]));
+              english2.append(example.english.slice(offset, match.index), node("mark", match[0]));
               offset = match.index + match[0].length;
             }
-            english.append(example.english.slice(offset));
-            const chinese = node("p", "", "wb-muted");
-            chinese.lang = "zh-Hans";
-            for (const part of chineseExampleParts(example.chinese, [local?.meaning ?? "", word.meaning, word.memoryTerm ?? "", word.translatedTerm ?? ""])) chinese.append(part.marked ? node("mark", part.text) : document.createTextNode(part.text));
-            bilingual.append(english, chinese);
+            english2.append(example.english.slice(offset));
+            const chinese2 = node("p", "", "wb-muted");
+            chinese2.lang = "zh-Hans";
+            for (const part of chineseExampleParts(example.chinese, [local?.meaning ?? "", word.meaning, word.memoryTerm ?? "", word.translatedTerm ?? ""])) chinese2.append(part.marked ? node("mark", part.text) : document.createTextNode(part.text));
+            bilingual.append(english2, chinese2);
             const attribution = node("p", "", "wb-example-source");
             const original2 = link(`英文：${example.owner || "Tatoeba"}`, `https://tatoeba.org/en/sentences/show/${example.id}`);
             const translated = link(`中文：${example.translationOwner || "Tatoeba"}`, `https://tatoeba.org/en/sentences/show/${example.translationId}`);
@@ -2425,26 +2427,26 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const identities = words2.map((word) => JSON.stringify([word.word, word.meaning, word.translatedTerm]));
       const targets = new Map([[original2, true], ...translations.map((root) => [root, false])]);
       for (const root of this.roots.keys()) if (!targets.has(root)) this.clearRoot(root);
-      for (const [root, english] of targets) {
-        if (!english && root.hasAttribute("data-ft-streaming")) {
+      for (const [root, english2] of targets) {
+        if (!english2 && root.hasAttribute("data-ft-streaming")) {
           this.clearRoot(root);
           continue;
         }
-        const text2 = english ? this.originalText(root) : root.textContent;
+        const text2 = english2 ? this.originalText(root) : root.textContent;
         let state = this.roots.get(root);
-        const append = state && state.english === english && state.text === text2 && state.identities.length <= identities.length && state.identities.every((value, index) => value === identities[index]) && state.marks.every((mark) => mark.isConnected && root.contains(mark));
+        const append = state && state.english === english2 && state.text === text2 && state.identities.length <= identities.length && state.identities.every((value, index) => value === identities[index]) && state.marks.every((mark) => mark.isConnected && root.contains(mark));
         const start = append && state ? state.identities.length : 0;
         if (!append) {
           this.clearRoot(root);
-          state = { english, identities, text: text2, marks: [] };
+          state = { english: english2, identities, text: text2, marks: [] };
           this.roots.set(root, state);
         }
         if (!state) continue;
         state.identities = identities;
         for (const [index, word] of words2.entries()) {
           if (index < start) continue;
-          const term = english ? word.word : word.translatedTerm;
-          if (term) state.marks.push(...this.mark(root, term, english ? word.meaning : word.word, english, word, index));
+          const term = english2 ? word.word : word.translatedTerm;
+          if (term) state.marks.push(...this.mark(root, term, english2 ? word.meaning : word.word, english2, word, index));
         }
       }
     }
@@ -2467,18 +2469,18 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       for (const mark of state.marks) mark.replaceWith(document.createTextNode(mark.textContent ?? ""));
       this.roots.delete(root);
     }
-    mark(root, term, hint, english, word, index) {
+    mark(root, term, hint, english2, word, index) {
       const marks = [];
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const texts = [];
       for (let node2 = walker.nextNode(); node2; node2 = walker.nextNode()) {
         const parent = node2.parentElement;
         if (!(node2 instanceof Text) || parent?.closest('[data-ft-word],script,style,textarea,input,code,pre,[contenteditable="true"]')) continue;
-        if (english && parent?.closest("[data-ft-owned]")) continue;
+        if (english2 && parent?.closest("[data-ft-owned]")) continue;
         texts.push(node2);
       }
       const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const pattern = new RegExp(english ? `(?<![a-z])${escaped}(?![a-z])` : escaped, english ? "gi" : "g");
+      const pattern = new RegExp(english2 ? `(?<![a-z])${escaped}(?![a-z])` : escaped, english2 ? "gi" : "g");
       for (const text2 of texts) {
         const matches = [...text2.data.matchAll(pattern)];
         if (!matches.length) continue;
@@ -2989,7 +2991,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     const bounds = [];
     const gaps = [];
     let start = 0;
-    for (const match of text2.matchAll(/\n[\t \r]*\n(?:[\t \r]*\n)*/g)) {
+    for (const match of text2.matchAll(/\n(?:[^\S\n]*\n)+/g)) {
       bounds.push([start, match.index]);
       start = match.index + match[0].length;
       gaps.push([match.index, start]);
@@ -3072,6 +3074,71 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.onExpand = onExpand;
     }
     posts = /* @__PURE__ */ new Map();
+    previews = /* @__PURE__ */ new Map();
+    // New X removes its only expansion control. Keep the original preview and
+    // leave the expanded React subtree (including translated paragraphs) intact.
+    rememberPreview(target) {
+      const source = target.closest(X_WEB_TEXT);
+      const article = source?.closest(X_POST);
+      if (!article || !source || source.hasAttribute("data-ft-long-source")) return;
+      this.forgetPreview(article);
+      const preview = sourceSnapshot(source);
+      preview.dataset.testid = "tweetText";
+      preview.lang = source.lang;
+      preview.dir = "auto";
+      const wrapper = document.createElement("div");
+      wrapper.dataset.ftLongPost = "";
+      wrapper.append(preview);
+      this.previews.set(article, { identity: contentIdentity(source), preview: wrapper });
+    }
+    forgetPreview(article) {
+      const item = this.previews.get(article);
+      item?.source?.removeAttribute("data-ft-collapsed-body");
+      item?.preview.remove();
+      item?.button?.remove();
+      this.previews.delete(article);
+    }
+    reconcilePreviews() {
+      for (const [article, item] of this.previews) {
+        const source = article.querySelector(X_WEB_TEXT);
+        if (!article.isConnected || !source || contentIdentity(source) !== item.identity || source.closest(X_POST) !== article) {
+          this.forgetPreview(article);
+          continue;
+        }
+        if (nativeMoreButton(source)) {
+          if (item.button) this.forgetPreview(article);
+          continue;
+        }
+        if (item.button?.isConnected && source === item.source) continue;
+        item.source?.removeAttribute("data-ft-collapsed-body");
+        item.source = source;
+        const button2 = item.button ?? document.createElement("button");
+        item.button = button2;
+        button2.type = "button";
+        button2.dataset.ftOwned = "long-post-toggle";
+        button2.setAttribute("aria-expanded", "true");
+        button2.textContent = "Show less";
+        item.preview.remove();
+        const sibling = source.nextElementSibling;
+        const anchor = sibling?.matches('[data-ft-owned="translation"]') ? sibling : source;
+        anchor.after(button2);
+        button2.onclick = (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const collapsed = source.toggleAttribute("data-ft-collapsed-body");
+          button2.setAttribute("aria-expanded", String(!collapsed));
+          button2.textContent = collapsed ? "Show more" : "Show less";
+          if (collapsed) {
+            button2.before(item.preview);
+            this.onExpand?.(item.preview);
+            if (button2.getBoundingClientRect().top < 0) button2.scrollIntoView({ block: "center" });
+          } else {
+            item.preview.remove();
+            this.onExpand?.(source);
+          }
+        };
+      }
+    }
     prepare(source) {
       if (!source.matches(X_TEXT) || source.closest("[data-ft-long-post]")) return source;
       const existing = this.posts.get(source);
@@ -3094,10 +3161,10 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       wrapper.dataset.ftLongPost = "";
       const viewport = document.createElement("div");
       viewport.className = "ft-long-post-viewport";
-      const body = document.createElement("div");
-      body.dataset.testid = "tweetText";
-      body.lang = source.lang;
-      body.textContent = preview;
+      const body2 = document.createElement("div");
+      body2.dataset.testid = "tweetText";
+      body2.lang = source.lang;
+      body2.textContent = preview;
       const remainder = document.createElement("div");
       remainder.dataset.ftLongRemainder = "";
       remainder.hidden = true;
@@ -3112,11 +3179,11 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         event.stopPropagation();
         const expanded = wrapper.toggleAttribute("data-expanded");
         if (expanded && !remainder.childNodes.length) {
-          const tail = document.createElement("div");
-          tail.dataset.testid = "tweetText";
-          tail.lang = source.lang;
-          tail.textContent = remaining;
-          remainder.append(tail);
+          const tail2 = document.createElement("div");
+          tail2.dataset.testid = "tweetText";
+          tail2.lang = source.lang;
+          tail2.textContent = remaining;
+          remainder.append(tail2);
         }
         remainder.hidden = !expanded;
         button2.setAttribute("aria-expanded", String(expanded));
@@ -3128,15 +3195,16 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       ellipsis.textContent = "…";
       ellipsis.setAttribute("aria-hidden", "true");
       ellipsis.hidden = !remaining;
-      viewport.append(body, remainder);
+      viewport.append(body2, remainder);
       wrapper.append(viewport, ellipsis, button2);
       source.after(wrapper);
       source.setAttribute("data-ft-long-source", "");
       more.setAttribute("data-ft-long-more", "");
-      this.posts.set(source, { source, body, wrapper, more, signature, identity });
-      return body;
+      this.posts.set(source, { source, body: body2, wrapper, more, signature, identity });
+      return body2;
     }
     reconcile() {
+      this.reconcilePreviews();
       for (const post of this.posts.values()) {
         if (post.source.isConnected !== post.wrapper.isConnected || post.source.parentElement !== post.wrapper.parentElement) this.remove(post);
       }
@@ -3150,6 +3218,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.posts.delete(post.source);
     }
     destroy() {
+      for (const article of this.previews.keys()) this.forgetPreview(article);
       for (const post of this.posts.values()) this.remove(post);
     }
   };
@@ -3164,7 +3233,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   var postSurface = '[role="dialog"],[data-ft-x-native-post]';
   var hidden = '[aria-hidden="true"],[hidden],[inert]';
   function postColumns() {
-    return [...document.querySelectorAll(primaryColumn)].filter((column) => !column.closest(hidden) && [...column.querySelectorAll(X_BACK)].some((back) => back.closest(primaryColumn) === column));
+    return [...document.querySelectorAll(primaryColumn)].filter((column) => !column.closest(hidden) && [...column.querySelectorAll(X_COLUMN_BACK)].some((back) => back.closest(primaryColumn) === column));
   }
   function activeDialogColumn(columns) {
     return columns.filter((column) => column.closest(postSurface)).at(-1);
@@ -4648,7 +4717,16 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     scrollingUp = false;
     destroyed = false;
     nativeExpansions = /* @__PURE__ */ new Map();
-    nativeLongSources = /* @__PURE__ */ new WeakMap();
+    nativePreviewNodes = /* @__PURE__ */ new WeakSet();
+    protectPreview(source, more) {
+      const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
+      for (let node2 = walker.nextNode(); node2; node2 = walker.nextNode()) {
+        if (!node2.textContent?.trim() || node2.parentElement?.closest(`button,${OWNED}`)) continue;
+        if (more) this.nativePreviewNodes.add(node2);
+        return this.nativePreviewNodes.has(node2);
+      }
+      return !!more;
+    }
     nativeExpansionQueued = false;
     route = location.href;
     observedXRoute = this.route;
@@ -4748,7 +4826,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         if (node2.closest(OWNED)) return;
         const owner = node2.closest(`${X_POST},shreddit-comment,.thing.comment,[data-testid="comment"],details`);
         if (!owner) continue;
-        if (event.type === "click" && node2.closest(X_NATIVE_MORE) && owner instanceof HTMLElement && owner.matches(X_POST)) {
+        if (event.type === "click" && owner instanceof HTMLElement && owner.matches(X_POST)) {
+          if (!node2.closest(X_NATIVE_MORE)) return;
+          this.longPosts.rememberPreview(node2);
           const expires = Date.now() + 3e3;
           this.nativeExpansions.set(owner, expires);
           setTimeout(() => {
@@ -4900,7 +4980,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           for (const entry of this.entries.values()) this.remove(entry);
           this.service.resetPending();
         }
-        if (!nativePostNavigation) {
+        if (!nativePostNavigation && !(x && document.querySelector(X_WEB_COLUMN))) {
           this.roots.clear();
           this.roots.add(document);
         }
@@ -5073,8 +5153,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       if (manual) entry.interactive = true;
       const origins = /* @__PURE__ */ new Map();
       const more = nativeMoreButton(entry.element);
-      if (more) this.nativeLongSources.set(entry.element, entry.identity);
       const x = xParagraphs(entry.element);
+      const protectPreview = (more || x) && this.protectPreview(entry.element, more);
       const snapshot = x?.snapshot ?? sourceSnapshot(entry.element, origins);
       const plans = translationSectionPlans(snapshot);
       const paragraphPrefix = this.paragraphCachePrefix(entry.identity || `node:${entry.owner}`, entry.kind);
@@ -5159,7 +5239,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         return { node: node2, anchor: node2 ? originals.get(node2) : void 0, range: ranges?.[plan.index] };
       });
       const placements = locatePlacements(snapshot, origins, x?.ranges);
-      const inline = this.nativeLongSources.get(entry.element) !== entry.identity && plans.length > 1 && placements.every((item) => (item.anchor || item.range) && item.node instanceof Element);
+      const inline = !protectPreview && plans.length > 1 && placements.every((item) => (item.anchor || item.range) && item.node instanceof Element);
       if (inline) {
         box.hidden = true;
         for (const placement of placements) {
@@ -5180,6 +5260,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         if (element.tagName !== entry.element.tagName || box.classList.contains("ft-translation-only") !== this.translationOnly) return false;
         const previous2 = entry.element;
         const nextMore = nativeMoreButton(element);
+        if (nextMore) this.protectPreview(element, nextMore);
         if (inline && nextMore) return false;
         entry.originals.restore();
         let nextPlacements = [];
@@ -5213,7 +5294,6 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           this.nearObserver.observe(element);
           this.visibleObserver.observe(element);
           this.entries.set(element, entry);
-          if (this.nativeLongSources.get(previous2) === entry.identity || nextMore) this.nativeLongSources.set(element, entry.identity);
         }
         entry.element = element;
         entry.sourceSignature = entry.signature;
@@ -5474,8 +5554,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       if (family && family.length <= 200 && !unique.has(family.toLocaleLowerCase("en-US"))) unique.set(family.toLocaleLowerCase("en-US"), family);
     }
     return [...unique.values()].map((family) => {
-      const chinese = CHINESE_FONT_LABELS[family.toLocaleLowerCase("en-US")];
-      const label = chinese ? `${chinese}（${family}）` : family;
+      const chinese2 = CHINESE_FONT_LABELS[family.toLocaleLowerCase("en-US")];
+      const label = chinese2 ? `${chinese2}（${family}）` : family;
       return { family, label, searchText: `${label} ${family}`.normalize("NFKC").toLowerCase() };
     }).sort((a2, b) => Number(new RegExp("\\p{Script=Han}", "u").test(b.label)) - Number(new RegExp("\\p{Script=Han}", "u").test(a2.label)) || a2.label.localeCompare(b.label, "zh-CN"));
   }
@@ -5733,7 +5813,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   }
 
   // src/ui.ts
-  function mountControls(read, save, clearCache, saveCredentials) {
+  function mountControls(read, save, clearCache, saveCredentials, mediaSize) {
     const host = document.createElement("div");
     host.dataset.ftOwned = "controls";
     host.hidden = true;
@@ -5813,9 +5893,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const nav = document.createElement("nav");
       nav.setAttribute("role", "tablist");
       nav.setAttribute("aria-label", "设置分类");
-      const content = document.createElement("div");
-      content.className = "content";
-      layout.append(nav, content);
+      const content2 = document.createElement("div");
+      content2.className = "content";
+      layout.append(nav, content2);
       const sections = /* @__PURE__ */ new Map();
       const tabs = /* @__PURE__ */ new Map();
       const activate = (id) => {
@@ -5848,7 +5928,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         const sectionTitle = document.createElement("h2");
         sectionTitle.textContent = name;
         section.append(sectionTitle);
-        content.append(section);
+        content2.append(section);
         sections.set(id, section);
       }
       nav.onkeydown = (event) => {
@@ -5918,11 +5998,29 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const prefetchHint = document.createElement("p");
       prefetchHint.textContent = "上下预加载合计最多三屏，按当前窗口高度计算。";
       after.parentElement?.after(prefetchHint);
+      const widths = /* @__PURE__ */ new Map();
       if (isXSite()) {
         input("xCollapseSidebar", "X 左侧导航仅显示图标（悬停 X 标志可展开）", "checkbox", current.xCollapseSidebar);
         input("xHideRightSidebar", "隐藏 X 右栏（左右栏收起时正文占页宽 70%，居中）", "checkbox", current.xHideRightSidebar);
+        input("xTranslateUI", "将 X 全站菜单和界面翻译为中文", "checkbox", current.xTranslateUI);
         input("xHideAds", "隐藏 X 信息流广告（取消勾选恢复）", "checkbox", current.xHideAds);
         input("xHideFloatingIcons", "隐藏 X 右下角 Grok / 聊天悬浮入口（取消勾选恢复）", "checkbox", current.xHideFloatingIcons);
+        for (const [kind, label2] of [["video", "视频宽度（像素）"], ["image", "图片宽度（像素）"]]) {
+          const size = mediaSize?.(kind);
+          if (!size) continue;
+          const field = input(kind + "Width", label2, "number", String(Math.round(size.savedWidth)));
+          field.min = "180";
+          field.max = "2400";
+          field.step = "1";
+          field.required = true;
+          field.defaultValue = field.value;
+          widths.set(field, size);
+        }
+        if (widths.size) {
+          const hint = document.createElement("p");
+          hint.textContent = "桌面端单个视频和单张图片分别记忆宽度，拖动边缘也会更新。联排媒体单独记忆整行高度。";
+          target.append(hint);
+        }
       }
       target = api;
       const label = document.createElement("label");
@@ -6133,7 +6231,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         }
         next.fonts = fontControls?.read() ?? current.fonts;
         next.translationTheme = theme.value;
-        for (const name of ["xCollapseSidebar", "xHideFloatingIcons", "xHideRightSidebar", "xHideAds"]) {
+        for (const name of ["xCollapseSidebar", "xHideFloatingIcons", "xHideRightSidebar", "xHideAds", "xTranslateUI"]) {
           const field = fields.get(name);
           if (field instanceof HTMLInputElement) next[name] = field.checked;
         }
@@ -6162,6 +6260,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
             return;
           }
         }
+        for (const [field, size] of widths) if (field.value !== field.defaultValue) size.saveWidth(field.valueAsNumber);
         save(normalizeSettings(next));
         setOpen(false);
       };
@@ -6175,6 +6274,10 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       modelRequest?.abort();
       clearTimeout(modelTimer);
       if (open) {
+        if (!host.isConnected) {
+          if (dialog.open) dialog.close();
+          document.body.append(host);
+        }
         if (panel.hidden) previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         render();
       }
@@ -6222,6 +6325,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     return /\/status\/(\d+)/.exec(postHref(article))?.[1];
   }
   function scrollContainer(article) {
+    if (article.closest(X_WEB_COLUMN) && !article.closest('[role="dialog"],[data-ft-x-native-post]')) return null;
     for (let parent = article.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
       if (parent.hasAttribute("data-ft-x-native-post")) return parent;
       if (parent.scrollHeight > parent.clientHeight && /^(?:auto|scroll|overlay)$/.test(getComputedStyle(parent).overflowY)) return parent;
@@ -6242,6 +6346,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     focusTimer;
     currentRoute = route();
     returningRoute;
+    rowOffsets = /* @__PURE__ */ new Map();
     constructor() {
       document.addEventListener("click", this.capture, true);
       window.addEventListener("wheel", this.cancel, { capture: true, passive: true });
@@ -6305,6 +6410,10 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         target: { route: currentRoute, width: innerWidth, anchor: id },
         source: source?.route === previousRoute ? source : void 0
       };
+      if (document.querySelector(X_WEB_COLUMN)) {
+        this.trackAnchor(request);
+        return;
+      }
       const deadline = Date.now() + 5e3;
       const focus = (settled = false) => {
         this.focusTimer = void 0;
@@ -6326,6 +6435,11 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     findOpenedPost(request) {
       const column = activeXPostColumn();
       if (!column) return;
+      if (column.matches(X_WEB_COLUMN)) {
+        const link2 = column.querySelector(`article a[aria-current="page"][href$="/status/${request.target.anchor}"],article a[aria-current="page"][href*="/status/${request.target.anchor}?"]`);
+        const article = link2?.closest("article");
+        return article && !article.closest(unavailable) ? article : void 0;
+      }
       return [...column.querySelectorAll(X_POST)].find((node2) => postId(node2) === request.target.anchor && !node2.closest(unavailable) && !isXPostBackground(node2) && (!request.source || node2 !== request.source.entry || column !== request.source.column));
     }
     restore() {
@@ -6344,13 +6458,19 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const pending = { request, positioned: false };
       this.pendingAnchor = pending;
       this.restoreObserver = new MutationObserver((records) => {
-        if (pending.positioned && this.restoreFrame !== void 0) return;
         const column = pending.column;
+        if (column?.isConnected && column.matches(X_WEB_COLUMN) && pending.positioned) {
+          if (request.kind === "return" && records.some((record3) => record3.attributeName === "style" && record3.target instanceof Element && record3.target.matches("li[data-index]") && column.contains(record3.target))) {
+            this.alignAnchor();
+          } else if (records.some((record3) => record3.attributeName !== "style" && column.contains(record3.target))) this.checkOnFrame();
+          return;
+        }
+        if (pending.positioned && this.restoreFrame !== void 0) return;
         if (!column?.isConnected || records.some((record3) => column.contains(record3.target) || record3.target.contains(column))) this.alignAnchor();
       });
       this.restoreObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-hidden", "hidden", "style", "data-ft-x-native-post"] });
       window.addEventListener("scroll", this.onNativeScroll, { capture: true, passive: true });
-      this.timer = setTimeout(this.cancel, 2e3);
+      this.timer = setTimeout(this.cancel, request.kind === "open" ? 5e3 : 2e3);
       this.alignAnchor();
       this.checkOnFrame();
     }
@@ -6367,6 +6487,10 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       pending.positioned = true;
       clearTimeout(this.timer);
       this.timer = void 0;
+      if (pending.column?.matches(X_WEB_COLUMN)) {
+        this.checkOnFrame();
+        return;
+      }
       queueMicrotask(() => {
         if (this.pendingAnchor === pending) this.alignAnchor();
       });
@@ -6389,8 +6513,37 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     };
     findReturningPost(snapshot, previous) {
       const root = snapshot.container?.isConnected ? snapshot.container : document;
-      const matches = (node2) => root.contains(node2) && !node2.closest(unavailable) && postId(node2) === snapshot.anchor;
+      const matches = (node2) => root.contains(node2) && !node2.closest(unavailable) && postId(node2) === snapshot.anchor && (isXPostPath(location.pathname) || !node2.closest(X_WEB_COLUMN) || !node2.querySelector('a[aria-current="page"][href*="/status/"]'));
       return previous && matches(previous) ? previous : [...root.querySelectorAll(`${X_COLUMN} ${X_POST}`)].find(matches);
+    }
+    // Virtual rows can return with stale translateY values. Close temporary
+    // gaps on the inner cards without changing X's measured list positions.
+    alignRows(anchor) {
+      const row = anchor.closest("li[data-index]");
+      const next = /* @__PURE__ */ new Map();
+      if (row?.parentElement && row.style.position === "absolute") {
+        const rows = [...row.parentElement.children].filter((n2) => n2 instanceof HTMLElement && n2.matches("li[data-index]"));
+        let bottom;
+        let index = -1;
+        for (const item of rows) {
+          this.sizeObserver?.observe(item);
+          const rect = item.getBoundingClientRect();
+          const card = item.firstElementChild;
+          const current = Number(item.dataset.index);
+          if (!(card instanceof HTMLElement) || !card.matches("[data-navigation-stop]") || !rect.height) {
+            bottom = void 0;
+            continue;
+          }
+          const delta = bottom !== void 0 && current === index + 1 ? Math.round(bottom - rect.top) : 0;
+          const offset = Math.abs(delta) > 1 && Math.abs(delta) < innerHeight ? delta : 0;
+          if (offset) next.set(card, offset);
+          bottom = rect.bottom + offset;
+          index = current;
+        }
+      }
+      for (const card of this.rowOffsets.keys()) if (!next.has(card)) card.style.removeProperty("--ft-row-offset");
+      for (const [card, offset] of next) if (this.rowOffsets.get(card) !== offset) card.style.setProperty("--ft-row-offset", `${offset}px`);
+      this.rowOffsets = next;
     }
     correctOffset(pending) {
       const { request, anchor: previous } = pending;
@@ -6400,8 +6553,6 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         return false;
       }
       pending.anchor = anchor;
-      const rect = anchor.getBoundingClientRect();
-      if (rect.height <= 0) return false;
       const column = anchor.closest(X_COLUMN) ?? anchor;
       if (column !== pending.column || anchor !== previous) {
         pending.column = column;
@@ -6412,6 +6563,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           if (anchor !== column) this.sizeObserver.observe(anchor);
         }
       }
+      if (request.kind === "return" && column.matches(X_WEB_COLUMN)) this.alignRows(anchor);
+      const rect = anchor.getBoundingClientRect();
+      if (rect.height <= 0) return false;
       const container = scrollContainer(anchor);
       const top = request.kind === "return" ? request.target.top : this.topBelowToolbar(column, container);
       const delta = rect.top - top;
@@ -6424,12 +6578,14 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     }
     topBelowToolbar(column, container) {
       let top = container?.getBoundingClientRect().top ?? 0;
-      for (let node2 = column.querySelector(X_BACK); node2 && node2 !== column; node2 = node2.parentElement) {
+      for (let node2 = column.querySelector(X_COLUMN_BACK); node2 && node2 !== column; node2 = node2.parentElement) {
         if (["sticky", "fixed"].includes(getComputedStyle(node2).position)) top = Math.max(top, node2.getBoundingClientRect().bottom);
       }
       return top + 12;
     }
     cancel = () => {
+      for (const card of this.rowOffsets.keys()) card.style.removeProperty("--ft-row-offset");
+      this.rowOffsets.clear();
       clearTimeout(this.timer);
       this.timer = void 0;
       if (this.restoreFrame !== void 0) cancelAnimationFrame(this.restoreFrame);
@@ -6459,7 +6615,26 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   };
 
   // src/x-ads.ts
+  function hasAdCard(article) {
+    const own = (node2) => node2.closest("article") === article && !node2.closest(`${X_TEXT},[data-ft-owned]`);
+    for (const label of article.querySelectorAll('[id$="-promoted"]')) {
+      if (own(label) && label.textContent?.trim()) return true;
+    }
+    if (article.querySelector('a[id$="-time"],a[aria-current="page"][href*="/status/"]')) return false;
+    for (const card of article.querySelectorAll('[id$="-attachments"]')) {
+      if (!own(card)) continue;
+      for (const link2 of card.querySelectorAll('a[href*="twclid="]')) {
+        if (own(link2) && /^https?:$/.test(link2.protocol) && new URL(link2.href).searchParams.get("twclid")) return true;
+      }
+      for (const label of card.querySelectorAll("span,div,a")) {
+        if (label.childElementCount) continue;
+        if (/^(?:Ad from\s+[\w.-]+\.[a-z]{2,}|(?:来自|來自)\s*[\w.-]+\.[a-z]{2,}\s*的(?:廣告|广告))$/i.test(label.textContent?.trim() ?? "") && own(label)) return true;
+      }
+    }
+    return false;
+  }
   function isXAd(article) {
+    if (article.closest("[data-navigation-stop]") && !article.matches('[data-testid="tweet"]')) return hasAdCard(article);
     const candidates = article.querySelectorAll('[data-testid="promotedIndicator"],span');
     for (const marker2 of candidates) {
       const promoted = marker2.matches('[data-testid="promotedIndicator"]');
@@ -6479,7 +6654,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const next = /* @__PURE__ */ new Set();
       if (enabled) for (const article of document.querySelectorAll(`${X_COLUMN} ${X_POST}`)) {
         if (article.parentElement?.closest("article") || !isXAd(article)) continue;
-        next.add(article.closest('[data-testid="cellInnerDiv"]') ?? article);
+        const row = article.closest("[data-navigation-stop]");
+        next.add(row && article.parentElement === row && row.querySelectorAll(":scope > article").length === 1 ? row : article.closest('[data-testid="cellInnerDiv"]') ?? article);
       }
       for (const node2 of this.hidden) if (!next.has(node2)) node2.removeAttribute("data-ft-x-ad");
       for (const node2 of next) node2.setAttribute("data-ft-x-ad", "");
@@ -6491,8 +6667,121 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     }
   };
 
+  // src/x-chinese-spacing.ts
+  var body = 'article :is([data-testid="tweetText"],div.whitespace-pre-wrap[dir="auto"])[lang|="zh" i]';
+  var tail = "[data-ft-zh-tail]";
+  var skip = 'button,a,code,pre,[data-ft-owned],[contenteditable="true"],' + tail;
+  function compactChinesePosts() {
+    const parts = /* @__PURE__ */ new WeakMap();
+    function restore(span, updated) {
+      const part = parts.get(span);
+      if (!part) return;
+      if (part.node !== updated && span.previousSibling === part.node && part.node.data === part.prefix) {
+        part.node.appendData(span.textContent ?? "");
+      }
+      span.remove();
+    }
+    function compact(node2) {
+      if (!node2.data.includes("\n") || !node2.parentElement?.closest(body) || node2.parentElement.closest(skip)) return;
+      const lines = node2.data.split(/(\r?\n(?:[^\S\n]*\n)+)/);
+      if (lines.length < 3) return;
+      const span = document.createElement("span");
+      span.dataset.ftZhTail = "";
+      const prefix = lines.shift() ?? "";
+      for (const [index, value] of lines.entries()) {
+        if (index % 2) span.append(value);
+        else {
+          const gap = document.createElement("span");
+          gap.dataset.ftZhGap = "";
+          gap.textContent = value;
+          span.append(gap);
+        }
+      }
+      parts.set(span, { node: node2, prefix });
+      node2.data = prefix;
+      node2.after(span);
+    }
+    function scan(root) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node2 = walker.nextNode(); node2; node2 = walker.nextNode()) {
+        if (node2 instanceof Text && node2.data.includes("\n")) compact(node2);
+      }
+    }
+    const observer = new MutationObserver((records) => {
+      const changed = /* @__PURE__ */ new Set();
+      for (const record3 of records) {
+        if (record3.target instanceof Text) changed.add(record3.target);
+      }
+      for (const node2 of changed) {
+        const next = node2.nextSibling;
+        if (next instanceof Element && parts.has(next)) restore(next, node2);
+      }
+      for (const record3 of records) {
+        if (record3.type === "attributes" && record3.target instanceof Element) {
+          record3.target.querySelectorAll(tail).forEach((span) => restore(span));
+          if (record3.target.matches(body)) scan(record3.target);
+        } else if (record3.type === "childList") {
+          if (record3.removedNodes.length && record3.nextSibling instanceof Element && parts.has(record3.nextSibling)) restore(record3.nextSibling);
+          for (const node2 of record3.addedNodes) {
+            if (node2 instanceof Text) compact(node2);
+            else if (node2 instanceof Element && !node2.closest(skip)) {
+              if (node2.closest(body)) scan(node2);
+              else node2.querySelectorAll(body).forEach(scan);
+            }
+          }
+        }
+      }
+      changed.forEach(compact);
+      observer.takeRecords();
+    });
+    document.querySelectorAll(body).forEach(scan);
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributeFilter: ["lang"] });
+    return () => {
+      observer.disconnect();
+      document.querySelectorAll(tail).forEach((span) => restore(span));
+    };
+  }
+
   // src/x-video-resize.ts
   var DEFAULT_WIDTH = 420;
+  var X_VIDEO = 'video,[data-testid="videoPlayer"],[data-testid="videoComponent"],img[src*="pbs.twimg.com/amplify_video_thumb/"],img[src*="pbs.twimg.com/ext_tw_video_thumb/"],img[src*="pbs.twimg.com/tweet_video_thumb/"]';
+  var TILE = ".overflow-x-auto > .snap-center";
+  var GALLERY_SIZE = "ft:x-gallery-height:v1";
+  var GALLERY_HEIGHT = "--ft-x-gallery-height";
+  function updateTileRatio(tile) {
+    const video = tile.querySelector("video");
+    const image = tile.querySelector('img[src*="pbs.twimg.com/media/"]');
+    const width = video ? video.videoWidth : Number(image?.getAttribute("width")) || image?.naturalWidth;
+    const height = video ? video.videoHeight : Number(image?.getAttribute("height")) || image?.naturalHeight;
+    const fallback = video?.closest('[role="group"]')?.style.aspectRatio || tile.style.aspectRatio;
+    const [w2, h2 = 1] = fallback.split("/").map(Number);
+    const ratio = width && height ? width / height : Number(w2) / h2;
+    const value = Number.isFinite(ratio) && ratio > 0 ? String(ratio) : "1";
+    if (tile.style.getPropertyValue("--ft-ratio") !== value) tile.style.setProperty("--ft-ratio", value);
+  }
+  var X_IMAGE = 'img[src*="pbs.twimg.com/media/"],img[data-testid="card_img"],[data-testid="card.layoutLarge.media"] img';
+  function webMediaFrame(player) {
+    const post = player.closest(`:is([data-navigation-stop],${X_WEB_COLUMN}) article`);
+    if (!post) return;
+    const slides = player.closest('[class~="group/slides"]');
+    if (slides && post.contains(slides)) {
+      const tile = player.closest(TILE);
+      if (tile && slides.contains(tile) && !tile.querySelector(X_TEXT)) return tile;
+      const spacer = slides.closest('[style*="padding-bottom"]');
+      const child = spacer?.style.paddingBottom.includes("%") && post.contains(spacer) ? spacer : slides;
+      const group = child.parentElement;
+      if (group && group !== post && !group.querySelector(X_TEXT) && [...group.children].every((item) => item === child || item.matches('[data-ft-owned="video-resize"]'))) return group;
+    }
+    let frame;
+    for (let node2 = player.parentElement; node2 && node2 !== post; node2 = node2.parentElement) {
+      if (!node2.style.aspectRatio) continue;
+      if (node2.querySelector(X_TEXT)) break;
+      frame = node2;
+    }
+    const link2 = frame?.parentElement;
+    if (link2?.matches("a.overflow-hidden") && link2.firstElementChild === frame && [...link2.children].every((item) => item === frame || item.matches('[data-ft-owned="video-resize"]'))) return link2;
+    return frame;
+  }
   var XVideoResize = class {
     constructor(kind = "video", site = "x") {
       this.kind = kind;
@@ -6502,11 +6791,12 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.attribute = `data-ft-${kind}-resizable`;
       const saved = GM_getValue(this.sizeKey, DEFAULT_WIDTH);
       if (typeof saved === "number" && Number.isFinite(saved)) this.width = Math.max(180, Math.min(2400, saved));
-      this.applyWidth(this.width);
+      this.restoreWidth();
       window.addEventListener("resize", this.onViewportChange);
       this.coarsePointer?.addEventListener("change", this.onViewportChange);
     }
     roots = /* @__PURE__ */ new Map();
+    pendingFrames = /* @__PURE__ */ new Set();
     parents = /* @__PURE__ */ new WeakMap();
     cancelDrag;
     width = DEFAULT_WIDTH;
@@ -6519,39 +6809,89 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       if (document.fullscreenElement || this.kind !== "video" || this.site !== "x") return;
       root.style.removeProperty("--ft-media-fit-width");
       if (this.automatic()) return;
+      if (root.matches(TILE)) return;
       const player = root.querySelector('[data-testid="videoPlayer"],video');
       if (!player) return;
-      const content = player.getBoundingClientRect();
+      const content2 = player.getBoundingClientRect();
       const frame = root.getBoundingClientRect();
-      if (content.width <= 0 || content.height <= 0 || frame.width - content.width < 3) return;
+      if (content2.width <= 0 || content2.height <= 0 || frame.width - content2.width < 3) return;
       const style = getComputedStyle(root);
       const border = (Number.parseFloat(style.borderLeftWidth) || 0) + (Number.parseFloat(style.borderRightWidth) || 0);
-      root.style.setProperty("--ft-media-fit-width", `${Math.ceil(content.width + border)}px`);
+      root.style.setProperty("--ft-media-fit-width", `${Math.ceil(content2.width + border)}px`);
+    }
+    releaseRatio(root) {
+      if (!root.matches("[data-ft-image-resizable],[data-ft-video-resizable]")) root.style.removeProperty("--ft-ratio");
     }
     unwatch(root) {
       this.contentListeners.get(root)?.();
       this.contentListeners.delete(root);
       root.style.removeProperty("--ft-media-fit-width");
+      this.releaseRatio(root);
     }
     sizeKey;
     widthProperty;
     attribute;
+    get savedWidth() {
+      return this.width;
+    }
+    saveWidth(width) {
+      if (!Number.isFinite(width)) return;
+      this.width = Math.max(180, Math.min(2400, width));
+      this.applyWidth(this.width);
+      GM_setValue(this.sizeKey, this.width);
+    }
+    // Restore the relevant size before paint, including posters before playback.
+    prepareMedia(records) {
+      if (this.site !== "x") return;
+      const selector = this.kind === "video" ? X_VIDEO : X_IMAGE;
+      const prepare = (media) => {
+        if (!media.closest(X_COLUMN) || media.closest("[data-ft-owned]")) return;
+        const frame = webMediaFrame(media);
+        if (!frame || frame.hasAttribute(this.attribute)) return;
+        if (this.kind === "image" && (frame.closest("[data-ft-video-resizable]") || frame.querySelector(X_VIDEO))) return;
+        if (frame.matches(TILE)) updateTileRatio(frame);
+        frame.setAttribute(this.attribute, "");
+        this.pendingFrames.add(frame);
+      };
+      for (const record3 of records) {
+        if (record3.attributeName === "src" && record3.target instanceof HTMLImageElement && record3.target.matches(selector)) prepare(record3.target);
+        for (const node2 of record3.addedNodes) {
+          if (!(node2 instanceof HTMLElement) || !node2.isConnected || node2.closest("[data-ft-owned]")) continue;
+          if (node2.matches(selector)) prepare(node2);
+          for (const media of node2.querySelectorAll(selector)) prepare(media);
+        }
+      }
+    }
+    clearPending(keep) {
+      for (const frame of this.pendingFrames) if (!keep?.has(frame)) {
+        frame.removeAttribute(this.attribute);
+        this.releaseRatio(frame);
+      }
+      this.pendingFrames.clear();
+    }
     reconcile(mediaRoots) {
-      for (const [root, controls] of this.roots) {
-        if (this.site === "x" && !root.isConnected && root.contains(controls)) continue;
-        if (!root.isConnected || !root.contains(controls) || this.kind === "image" && (root.closest("[data-ft-video-resizable]") || root.querySelector('video,[data-testid="videoPlayer"],[data-testid="videoComponent"]'))) {
-          controls.remove();
+      for (const [root, controls2] of this.roots) {
+        if (this.site === "x" && !root.isConnected && root.contains(controls2)) continue;
+        if (!root.isConnected || !root.contains(controls2) || this.kind === "image" && (root.closest("[data-ft-video-resizable]") || root.querySelector('video,[data-testid="videoPlayer"],[data-testid="videoComponent"]'))) {
+          controls2.remove();
           root.removeAttribute(this.attribute);
           this.unwatch(root);
           this.roots.delete(root);
         }
       }
-      const selector = this.kind === "video" ? '[data-testid="videoPlayer"],video' : '[data-testid="tweetPhoto"],img[src*="pbs.twimg.com/media/"],img[data-testid="card_img"],[data-testid="card.layoutLarge.media"] img';
+      const selector = this.kind === "video" ? X_VIDEO : `[data-testid="tweetPhoto"],${X_IMAGE}`;
       const articleContent = '[data-testid="twitterArticleRichTextView"],[data-testid="longformRichTextComponent"],[data-block="true"]';
       const containsPost = (node2) => node2.matches(articleContent) || [...node2.querySelectorAll(`${X_TEXT},[data-testid="User-Name"],[data-testid^="UserAvatar"],time,a[id$="-time"],[role="group"],${articleContent}`)].some((item) => !item.closest('[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-ft-owned]'));
       const desired = new Set(mediaRoots);
-      for (const player of mediaRoots ? [] : document.querySelectorAll(`${X_COLUMN} ${X_POST} :is(${selector})`)) {
+      const posts = `:is(${X_COLUMN} ${X_POST},${X_WEB_COLUMN} article)`;
+      for (const player of mediaRoots ? [] : document.querySelectorAll(`${posts} :is(${selector})`)) {
         if (this.kind === "image" && player.closest('[data-ft-video-resizable],[data-testid="videoComponent"],[data-testid="videoPlayer"]')) continue;
+        const frame = webMediaFrame(player);
+        if (frame) {
+          if (this.kind === "video" || !frame.querySelector(X_VIDEO)) desired.add(frame);
+          continue;
+        }
+        if (!player.closest(X_POST)) continue;
         const known = player.closest(`[${this.attribute}]`);
         if (known && this.roots.has(known) && this.parents.get(known) === known.parentElement && (desired.has(known) || !containsPost(known))) {
           desired.add(known);
@@ -6566,11 +6906,23 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         if (!root) continue;
         desired.add(root);
       }
+      this.clearPending(desired);
       for (const root of desired) {
+        const gallery = this.site === "x" && root.matches(TILE);
+        if (gallery) updateTileRatio(root);
         if (this.roots.has(root)) continue;
         root.setAttribute(this.attribute, "");
-        const controls = document.createElement("div");
-        controls.dataset.ftOwned = "video-resize";
+        const sizeProperty = gallery ? GALLERY_HEIGHT : this.widthProperty;
+        const saveSize = (size) => {
+          if (gallery) {
+            document.documentElement.style.setProperty(GALLERY_HEIGHT, `${size}px`);
+            GM_setValue(GALLERY_SIZE, size);
+          } else {
+            this.saveWidth(size);
+          }
+        };
+        const controls2 = document.createElement("div");
+        controls2.dataset.ftOwned = "video-resize";
         for (const edge of ["top", "right", "bottom", "left"]) {
           const handle = document.createElement("button");
           handle.type = "button";
@@ -6586,9 +6938,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
             if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
             event.preventDefault();
             event.stopPropagation();
-            this.width = this.clamp(root, root.getBoundingClientRect().width + (["ArrowRight", "ArrowDown"].includes(event.key) ? 20 : -20));
-            this.applyWidth(this.width);
-            GM_setValue(this.sizeKey, this.width);
+            const rect = root.getBoundingClientRect();
+            const delta = ["ArrowRight", "ArrowDown"].includes(event.key) ? 20 : -20;
+            saveSize(gallery ? Math.max(135, Math.min(2400, rect.height + delta)) : this.clamp(root, rect.width + delta));
           };
           handle.onpointerdown = (event) => {
             if (event.button !== 0 || document.fullscreenElement || this.automatic() || event.pointerType === "touch") return;
@@ -6598,21 +6950,22 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
             const rect = root.getBoundingClientRect();
             if (!rect.width || !rect.height) return;
             const available = root.parentElement?.getBoundingClientRect().width || innerWidth;
-            const previousWidth = root.style.getPropertyValue(this.widthProperty);
-            const previousPriority = root.style.getPropertyPriority(this.widthProperty);
+            const preview = gallery ? root.parentElement : root;
+            const previousWidth = preview.style.getPropertyValue(sizeProperty);
+            const previousPriority = preview.style.getPropertyPriority(sizeProperty);
             const fitWidth = root.style.getPropertyValue("--ft-media-fit-width");
-            let nextWidth = rect.width;
+            let nextSize = gallery ? rect.height : rect.width;
             let frame;
             const controller = new AbortController();
-            controls.setAttribute("data-dragging", "");
+            controls2.setAttribute("data-dragging", "");
             if (fitWidth) root.style.removeProperty("--ft-media-fit-width");
             const cleanup = () => {
               controller.abort();
               if (frame !== void 0) cancelAnimationFrame(frame);
-              if (previousWidth) root.style.setProperty(this.widthProperty, previousWidth, previousPriority);
-              else root.style.removeProperty(this.widthProperty);
+              if (previousWidth) preview.style.setProperty(sizeProperty, previousWidth, previousPriority);
+              else preview.style.removeProperty(sizeProperty);
               if (fitWidth) root.style.setProperty("--ft-media-fit-width", fitWidth);
-              controls.removeAttribute("data-dragging");
+              controls2.removeAttribute("data-dragging");
               this.cancelDrag = void 0;
             };
             const cancel = () => {
@@ -6622,29 +6975,27 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
             const move = (next) => {
               if (next.pointerId !== event.pointerId) return;
               const delta = edge === "left" ? event.clientX - next.clientX : edge === "right" ? next.clientX - event.clientX : (edge === "top" ? event.clientY - next.clientY : next.clientY - event.clientY) * rect.width / rect.height;
-              nextWidth = this.clampAvailable(available, rect.width + delta);
+              nextSize = gallery ? Math.max(135, Math.min(2400, rect.height + delta * rect.height / rect.width)) : this.clampAvailable(available, rect.width + delta);
               frame ??= requestAnimationFrame(() => {
                 frame = void 0;
-                if (!root.isConnected || !root.contains(controls)) {
+                if (!root.isConnected || !root.contains(controls2)) {
                   cancel();
                   return;
                 }
-                const value = `${nextWidth}px`;
-                if (root.style.getPropertyValue(this.widthProperty) !== value) root.style.setProperty(this.widthProperty, value);
+                const value = `${nextSize}px`;
+                if (preview.style.getPropertyValue(sizeProperty) !== value) preview.style.setProperty(sizeProperty, value);
               });
             };
             window.addEventListener("pointermove", move, { signal: controller.signal });
             window.addEventListener("pointerup", (next) => {
               if (next.pointerId !== event.pointerId) return;
-              if (!root.isConnected || !root.contains(controls)) {
+              if (!root.isConnected || !root.contains(controls2)) {
                 cancel();
                 return;
               }
               move(next);
-              this.width = nextWidth;
               cleanup();
-              this.applyWidth(this.width);
-              GM_setValue(this.sizeKey, this.width);
+              saveSize(nextSize);
             }, { signal: controller.signal });
             window.addEventListener("pointercancel", (next) => {
               if (next.pointerId === event.pointerId) cancel();
@@ -6652,20 +7003,25 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
             window.addEventListener("blur", cancel, { signal: controller.signal });
             document.addEventListener("fullscreenchange", cancel, { signal: controller.signal });
           };
-          controls.append(handle);
+          controls2.append(handle);
         }
-        root.append(controls);
-        this.roots.set(root, controls);
+        root.append(controls2);
+        this.roots.set(root, controls2);
         this.parents.set(root, root.parentElement);
-        if (this.kind === "video" && this.site === "x") {
+        if (gallery) {
+          const event = this.kind === "video" ? "loadedmetadata" : "load";
+          const update = () => updateTileRatio(root);
+          root.addEventListener(event, update, true);
+          this.contentListeners.set(root, () => root.removeEventListener(event, update, true));
+        } else if (this.kind === "video" && this.site === "x") {
           const fit = () => this.fitContent(root);
           root.addEventListener("loadedmetadata", fit, true);
           this.contentListeners.set(root, () => root.removeEventListener("loadedmetadata", fit, true));
           this.fitContent(root);
         }
       }
-      for (const [root, controls] of this.roots) if (!desired.has(root) && (this.site !== "x" || root.isConnected)) {
-        controls.remove();
+      for (const [root, controls2] of this.roots) if (!desired.has(root) && (this.site !== "x" || root.isConnected)) {
+        controls2.remove();
         root.removeAttribute(this.attribute);
         this.unwatch(root);
         this.roots.delete(root);
@@ -6692,6 +7048,15 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     clampAvailable(available, width) {
       return Math.max(Math.min(180, available), Math.min(2400, available, width));
     }
+    restoreWidth() {
+      const style = document.documentElement.style;
+      if (this.site === "x" && this.kind === "image" && !style.getPropertyValue(this.widthProperty)) {
+        const height = GM_getValue(GALLERY_SIZE, null);
+        if (typeof height === "number" && Number.isFinite(height) && height >= 135 && height <= 2400)
+          style.setProperty(GALLERY_HEIGHT, `${height}px`);
+      }
+      this.applyWidth(this.width);
+    }
     applyWidth(width) {
       const next = `${width}px`;
       if (document.documentElement.style.getPropertyValue(this.widthProperty) === next) return;
@@ -6699,11 +7064,13 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.refit();
     }
     destroy() {
+      if (this.site === "x" && this.kind === "image") document.documentElement.style.removeProperty(GALLERY_HEIGHT);
+      this.clearPending();
       window.removeEventListener("resize", this.onViewportChange);
       this.coarsePointer?.removeEventListener("change", this.onViewportChange);
       this.cancelDrag?.();
-      for (const [root, controls] of this.roots) {
-        controls.remove();
+      for (const [root, controls2] of this.roots) {
+        controls2.remove();
         root.removeAttribute(this.attribute);
         this.unwatch(root);
       }
@@ -6722,10 +7089,19 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.settings = settings;
       this.save = save;
       if (!isXSite()) return;
+      this.restoreSpacing = compactChinesePosts();
       this.work = new ScrollIdleQueue();
       this.viewport = new XPostViewport();
       this.videos = new XVideoResize();
       this.images = new XVideoResize("image");
+      this.rootObserver = new MutationObserver(() => {
+        this.applyLayoutFlags();
+        this.images?.restoreWidth();
+        this.videos?.restoreWidth();
+      });
+      this.rootObserver.observe(document.documentElement, {
+        attributeFilter: ["style", "data-ft-x-layout", "data-ft-x-thread", "data-ft-x-sidebar-collapsed", "data-ft-x-right-hidden", "data-ft-x-hide-icons"]
+      });
       const toggle = document.createElement("button");
       toggle.type = "button";
       toggle.dataset.ftOwned = "x-sidebar-toggle";
@@ -6758,6 +7134,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.toggle = toggle;
       this.observer = new MutationObserver((records) => {
         if (records.every(isOwnedMutation)) return;
+        this.videos?.prepareMedia(records);
+        this.images?.prepareMedia(records);
         if (this.postPath !== location.pathname) this.onRoute();
         this.work?.render("posts", () => {
           this.posts.reconcile();
@@ -6768,15 +7146,17 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         this.work?.render("navigation", () => this.scanNavigation(), 150);
         this.work?.render("ads", () => this.ads.reconcile(this.settings.xHideAds), 150);
       });
-      this.observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-label", "data-testid"] });
+      this.observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-label", "data-testid", "src"] });
       window.addEventListener("keydown", this.exitPost, true);
       window.addEventListener("popstate", this.onRoute);
       this.update(settings);
     }
+    restoreSpacing;
     viewport;
     posts = new XPostModal();
     postPath = location.pathname;
     observer;
+    rootObserver;
     work;
     hidden = /* @__PURE__ */ new Set();
     ads = new XAds();
@@ -6787,16 +7167,25 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     labels = /* @__PURE__ */ new Set();
     videos;
     images;
+    mediaSize(kind) {
+      return kind === "video" ? this.videos : this.images;
+    }
     update(settings) {
       this.settings = settings;
       if (!this.toggle) return;
-      document.documentElement.toggleAttribute("data-ft-x-sidebar-collapsed", settings.xCollapseSidebar);
-      document.documentElement.toggleAttribute("data-ft-x-right-hidden", settings.xHideRightSidebar);
-      document.documentElement.toggleAttribute("data-ft-x-hide-icons", settings.xHideFloatingIcons);
+      this.applyLayoutFlags();
       this.toggle.title = settings.xCollapseSidebar ? "展开 X 侧栏" : "收起 X 侧栏";
       this.toggle.setAttribute("aria-label", this.toggle.title);
       this.toggle.setAttribute("aria-expanded", String(!settings.xCollapseSidebar));
       this.scan();
+    }
+    applyLayoutFlags() {
+      const root = document.documentElement;
+      root.toggleAttribute("data-ft-x-layout", true);
+      root.toggleAttribute("data-ft-x-thread", isXPostPath(this.postPath));
+      root.toggleAttribute("data-ft-x-sidebar-collapsed", this.settings.xCollapseSidebar);
+      root.toggleAttribute("data-ft-x-right-hidden", this.settings.xHideRightSidebar);
+      root.toggleAttribute("data-ft-x-hide-icons", this.settings.xHideFloatingIcons);
     }
     scan() {
       this.posts.reconcile();
@@ -6816,7 +7205,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           rail.setAttribute("data-ft-x-rail", "");
         }
         if (this.brand.parentElement !== rail || this.brand.nextElementSibling !== nav) rail.insertBefore(this.brand, nav);
-        const logo = [...document.querySelectorAll('div:has(+ [data-rail-overflow]) > a[aria-label="X"],header[role="banner"] h1 a[href="/home"],header[role="banner"] a[aria-label="X"][href="/home"]')].find((node2) => !node2.closest("nav,[data-ft-owned]") && !node2.contains(nav) && !node2.contains(this.toggle ?? null));
+        const logo = [...document.querySelectorAll(':is(div,h1):has(+ [data-rail-overflow]) > a[aria-label="X"],header[role="banner"] h1 a[href="/home"],header[role="banner"] a[aria-label="X"][href="/home"]')].find((node2) => !node2.closest("nav,[data-ft-owned]") && !node2.contains(nav) && !node2.contains(this.toggle ?? null));
         if (this.logo !== logo) {
           this.logo?.removeAttribute("data-ft-x-native-logo");
           this.logo = logo ?? void 0;
@@ -6861,6 +7250,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     }
     onRoute = () => {
       this.postPath = location.pathname;
+      this.applyLayoutFlags();
       this.posts.reconcileSurface();
       this.viewport?.reconcile();
     };
@@ -6889,6 +7279,10 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       back.click();
     };
     destroy() {
+      this.restoreSpacing?.();
+      this.rootObserver?.disconnect();
+      document.documentElement.removeAttribute("data-ft-x-layout");
+      document.documentElement.removeAttribute("data-ft-x-thread");
       this.posts.destroy();
       this.viewport?.destroy();
       this.videos?.destroy();
@@ -6984,9 +7378,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       document.body.append(backdrop);
       this.header = header;
       this.backdrop = backdrop;
-      const body = getComputedStyle(document.body);
+      const body2 = getComputedStyle(document.body);
       surface.style.setProperty("--ft-x-search-color", getComputedStyle(input).color);
-      surface.style.setProperty("--ft-x-search-bg", body.backgroundColor === "rgba(0, 0, 0, 0)" ? "Canvas" : body.backgroundColor);
+      surface.style.setProperty("--ft-x-search-bg", body2.backgroundColor === "rgba(0, 0, 0, 0)" ? "Canvas" : body2.backgroundColor);
       document.documentElement.setAttribute("data-ft-x-search-open", "");
       backdrop.showPopover();
       surface.showPopover();
@@ -7013,9 +7407,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         return;
       }
       if (event.key !== "Tab") return;
-      const controls = [...this.surface.querySelectorAll(focusable)].filter((node2) => !node2.matches(':disabled,[tabindex="-1"]') && node2.getClientRects().length > 0 && getComputedStyle(node2).visibility !== "hidden");
-      const first = controls[0];
-      const last = controls.at(-1);
+      const controls2 = [...this.surface.querySelectorAll(focusable)].filter((node2) => !node2.matches(':disabled,[tabindex="-1"]') && node2.getClientRects().length > 0 && getComputedStyle(node2).visibility !== "hidden");
+      const first = controls2[0];
+      const last = controls2.at(-1);
       const active = document.activeElement;
       if (!first || !last) return;
       if (!this.surface.contains(active) || (event.shiftKey ? active === first : active === last)) {
@@ -7058,6 +7452,574 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       document.removeEventListener("click", this.click, true);
       document.removeEventListener("keydown", this.keydown, true);
       window.removeEventListener("popstate", this.routeChanged);
+    }
+  };
+
+  // src/x-labels.ts
+  var labels = /* @__PURE__ */ new Map([
+    ["Home", "首页"],
+    ["Your Home Timeline", "首页时间线"],
+    ["For you", "为你推荐"],
+    ["Following", "正在关注"],
+    ["Explore", "探索"],
+    ["Search", "搜索"],
+    ["Search query", "搜索内容"],
+    ["Search and explore", "搜索与探索"],
+    ["Notifications", "通知"],
+    ["Follow", "关注"],
+    ["Chat", "聊天"],
+    ["Calls", "通话"],
+    ["History", "历史记录"],
+    ["Creator Studio", "创作者工作室"],
+    ["Articles", "文章"],
+    ["Profile", "个人资料"],
+    ["More", "更多"],
+    ["More menu items", "更多菜单项"],
+    ["Post", "发帖"],
+    ["Account menu", "账号菜单"],
+    ["Skip to home timeline", "跳到首页时间线"],
+    ["Skip to trending", "跳到趋势"],
+    ["To view keyboard shortcuts, press question mark", "按问号键查看键盘快捷键"],
+    ["View keyboard shortcuts", "查看键盘快捷键"],
+    ["Keyboard shortcuts", "键盘快捷键"],
+    ["Bookmarks", "书签"],
+    ["Lists", "列表"],
+    ["Communities", "社群"],
+    ["Spaces", "空间"],
+    ["Messages", "私信"],
+    ["Jobs", "职位"],
+    ["Monetization", "创收"],
+    ["Ads", "广告"],
+    ["Analytics", "分析"],
+    ["Settings and privacy", "设置和隐私"],
+    ["Help Center", "帮助中心"],
+    ["Display", "显示"],
+    ["Settings", "设置"],
+    ["Settings and support", "设置与支持"],
+    ["Add an existing account", "添加已有账号"],
+    ["Manage accounts", "管理账号"],
+    ["Log out", "退出登录"],
+    ["Sign in", "登录"],
+    ["Log in", "登录"],
+    ["Sign up", "注册"],
+    ["Not interested in this post", "对这条帖子不感兴趣"],
+    ["Not interested", "不感兴趣"],
+    ["Interested", "感兴趣"],
+    ["Unfollow", "取消关注"],
+    ["Add/remove from Lists", "添加到列表或从列表移除"],
+    ["Add/remove from lists", "添加到列表或从列表移除"],
+    ["Mute", "隐藏"],
+    ["Unmute", "取消隐藏"],
+    ["Block", "屏蔽"],
+    ["Unblock", "取消屏蔽"],
+    ["Mute this conversation", "隐藏此对话"],
+    ["Unmute this conversation", "取消隐藏此对话"],
+    ["View post activity", "查看帖子互动数据"],
+    ["View post analytics", "查看帖子分析"],
+    ["Embed post", "嵌入帖子"],
+    ["Report post", "举报帖子"],
+    ["Report", "举报"],
+    ["Request Community Note", "请求添加社群附注"],
+    ["View Community Note", "查看社群附注"],
+    ["Community Notes", "社群附注"],
+    ["Write a Community Note", "撰写社群附注"],
+    ["Pin to your profile", "置顶到个人资料"],
+    ["Unpin from profile", "从个人资料取消置顶"],
+    ["Change who can reply", "更改可回复的人"],
+    ["View hidden replies", "查看隐藏的回复"],
+    ["Hide reply", "隐藏回复"],
+    ["Unhide reply", "取消隐藏回复"],
+    ["Edit post", "编辑帖子"],
+    ["Delete post", "删除帖子"],
+    ["Highlight on your profile", "在个人资料中设为亮点"],
+    ["Turn on notifications", "开启通知"],
+    ["Turn off notifications", "关闭通知"],
+    ["Remove this follower", "移除此关注者"],
+    ["Copy link to profile", "复制个人资料链接"],
+    ["Share profile", "分享个人资料"],
+    ["About this account", "关于此账号"],
+    ["Show more", "显示更多"],
+    ["Show less", "收起"],
+    ["See more", "查看更多"],
+    ["View more", "查看更多"],
+    ["Show all", "显示全部"],
+    ["View all", "查看全部"],
+    ["Show original", "查看原文"],
+    ["Show translation", "查看译文"],
+    ["Translate post", "翻译帖子"],
+    ["Translate", "翻译"],
+    ["About automatic translation", "关于自动翻译"],
+    ["Translation settings", "翻译设置"],
+    ["Automatic translation", "自动翻译"],
+    ["Automatic Translation", "自动翻译"],
+    ["Grok will automatically translate based on your X usage and", "Grok 会根据你在 X 上的使用情况和"],
+    ["language settings", "语言设置"],
+    [". You can also switch the automatic translation settings below.", "自动翻译。你也可以在下方调整自动翻译设置。"],
+    ["Grok will automatically translate based on your X usage and language settings. You can also switch the automatic translation settings below.", "Grok 会根据你在 X 上的使用情况和语言设置自动翻译。你也可以在下方调整自动翻译设置。"],
+    ["Automatically translate", "自动翻译"],
+    ["Always translate", "始终翻译"],
+    ["Never translate", "从不翻译"],
+    ["Changes will take effect for newly loaded content.", "更改仅对新加载的内容生效。"],
+    ["Select language", "选择语言"],
+    ["Select languages", "选择语言"],
+    ["Choose the language(s) you want to use to personalize your X experience.", "选择用于个性化 X 体验的语言。"],
+    ["Skip for now", "暂时跳过"],
+    ["Translation unavailable", "暂时无法翻译"],
+    ["Translation failed", "翻译失败"],
+    ["Translating...", "正在翻译…"],
+    ["Try again later", "请稍后重试"],
+    ["Something went wrong. Please try again.", "出了点问题，请重试。"],
+    ["Something went wrong. Try again.", "出了点问题，请重试。"],
+    ["Your settings have been saved.", "设置已保存。"],
+    ["Changes saved", "更改已保存"],
+    ["Discard changes?", "要放弃更改吗？"],
+    ["Discard changes", "放弃更改"],
+    ["Keep editing", "继续编辑"],
+    ["Are you sure?", "确定吗？"],
+    ["Not now", "暂不"],
+    ["Got it!", "知道了！"],
+    ["Don't show this again", "不再显示此提示"],
+    ["Show this content", "显示此内容"],
+    ["This post is unavailable.", "此帖子不可用。"],
+    ["This post has been deleted.", "此帖子已被删除。"],
+    ["This post is from an account you blocked.", "这条帖子来自你已屏蔽的账号。"],
+    ["This media may contain sensitive content.", "此媒体可能包含敏感内容。"],
+    ["Translated from", "译自"],
+    ["Reply", "回复"],
+    ["Replies", "回复"],
+    ["Repost", "转发"],
+    ["Reposts", "转发"],
+    ["Undo repost", "撤销转发"],
+    ["Undo Repost", "撤销转发"],
+    ["Quote", "引用"],
+    ["Quotes", "引用"],
+    ["Quote post", "引用帖子"],
+    ["Like", "喜欢"],
+    ["Unlike", "取消喜欢"],
+    ["Likes", "喜欢"],
+    ["Bookmark", "加入书签"],
+    ["Remove Bookmark", "移除书签"],
+    ["Remove bookmark", "移除书签"],
+    ["Add to Bookmarks", "加入书签"],
+    ["Share", "分享"],
+    ["Share post", "分享帖子"],
+    ["Send via Direct Message", "通过私信发送"],
+    ["Send via Chat", "通过聊天发送"],
+    ["Copy link", "复制链接"],
+    ["Copy link to post", "复制帖子链接"],
+    ["Share via...", "分享到…"],
+    ["Share post via ...", "通过其他方式分享帖子…"],
+    ["Share post via...", "通过其他方式分享帖子…"],
+    ["Explain this post", "解释这条帖子"],
+    ["Create your Space", "创建你的空间"],
+    ["Business", "商业服务"],
+    ["Post activity", "帖子互动数据"],
+    ["Post engagements", "帖子互动"],
+    ["Engagements", "互动次数"],
+    ["Link copied to clipboard", "链接已复制到剪贴板"],
+    ["Show this thread", "显示此主题帖"],
+    ["Show this post", "显示这条帖子"],
+    ["Show additional replies", "显示更多回复"],
+    ["Show new posts", "显示新帖子"],
+    ["Reposted", "已转发"],
+    ["reposted", "已转发"],
+    ["You reposted", "你已转发"],
+    ["Share via", "分享到"],
+    ["Views", "浏览次数"],
+    ["View", "查看"],
+    ["View quotes", "查看引用"],
+    ["View reposts", "查看转发"],
+    ["View likes", "查看喜欢"],
+    ["Show replies", "显示回复"],
+    ["Show more replies", "显示更多回复"],
+    ["Show probable spam", "显示可能的垃圾信息"],
+    ["Most relevant", "最相关"],
+    ["Most recent", "最新"],
+    ["Most liked", "喜欢最多"],
+    ["Newest", "最新"],
+    ["Pinned", "已置顶"],
+    ["Promoted", "推广"],
+    ["Ad", "广告"],
+    ["Replying to", "正在回复"],
+    ["Discover more", "发现更多"],
+    ["What's happening?", "有什么新鲜事？"],
+    ["What is happening?!", "有什么新鲜事？！"],
+    ["Post your reply", "发布回复"],
+    ["Post your reply!", "发布回复！"],
+    ["Add a comment", "添加评论"],
+    ["Add another post", "再发一条"],
+    ["Everyone", "所有人"],
+    ["Everyone can reply", "所有人都可以回复"],
+    ["Who can reply?", "谁可以回复？"],
+    ["People you follow", "你关注的人"],
+    ["Only accounts you mention", "仅你提及的账号"],
+    ["Verified accounts", "已认证账号"],
+    ["Drafts", "草稿"],
+    ["Schedule", "定时发布"],
+    ["Scheduled", "已排期"],
+    ["Unsent posts", "未发送的帖子"],
+    ["Poll", "投票"],
+    ["Add photos or video", "添加图片或视频"],
+    ["Add location", "添加位置"],
+    ["Emoji", "表情符号"],
+    ["Media", "媒体"],
+    ["Photos", "照片"],
+    ["Videos", "视频"],
+    ["Photo", "照片"],
+    ["Video", "视频"],
+    ["Play", "播放"],
+    ["Pause", "暂停"],
+    ["Play video", "播放视频"],
+    ["Pause video", "暂停视频"],
+    ["Fullscreen", "全屏"],
+    ["Full screen", "全屏"],
+    ["Exit fullscreen", "退出全屏"],
+    ["Playback speed", "播放速度"],
+    ["Quality", "画质"],
+    ["Captions", "字幕"],
+    ["Picture-in-picture", "画中画"],
+    ["Volume", "音量"],
+    ["Download video", "下载视频"],
+    ["Save image", "保存图片"],
+    ["Sensitive content", "敏感内容"],
+    ["Posts", "帖子"],
+    ["Followers", "关注者"],
+    ["Verified Followers", "已认证关注者"],
+    ["Verified followers", "已认证关注者"],
+    ["Followers you know", "你认识的关注者"],
+    ["Follows you", "关注了你"],
+    ["Not followed by anyone you're following", "你关注的人中还没有人关注此账号"],
+    ["Highlights", "亮点"],
+    ["Edit profile", "编辑个人资料"],
+    ["Set up profile", "设置个人资料"],
+    ["Verified account", "已认证账号"],
+    ["Get verified", "获取认证"],
+    ["Subscribe", "订阅"],
+    ["Subscriptions", "订阅"],
+    ["Who to follow", "推荐关注"],
+    ["You might like", "你可能喜欢"],
+    ["What's happening", "正在发生"],
+    ["Trending now", "热门趋势"],
+    ["Trending", "趋势"],
+    ["Trends for you", "为你推荐的趋势"],
+    ["News", "新闻"],
+    ["Sports", "体育"],
+    ["Entertainment", "娱乐"],
+    ["Top", "热门"],
+    ["Latest", "最新"],
+    ["People", "用户"],
+    ["Places", "地点"],
+    ["Recent", "最近"],
+    ["Clear all", "全部清除"],
+    ["Search filters", "搜索筛选"],
+    ["Advanced search", "高级搜索"],
+    ["Search settings", "搜索设置"],
+    ["Save search", "保存搜索"],
+    ["All", "全部"],
+    ["Verified", "已认证"],
+    ["Mentions", "提及"],
+    ["Message", "发私信"],
+    ["New message", "新私信"],
+    ["Write a message", "写私信"],
+    ["Start a conversation", "开始对话"],
+    ["Requests", "请求"],
+    ["Message requests", "私信请求"],
+    ["Send", "发送"],
+    ["Today", "今天"],
+    ["Yesterday", "昨天"],
+    ["Account", "账号"],
+    ["Your account", "你的账号"],
+    ["Account information", "账号信息"],
+    ["Change your password", "更改密码"],
+    ["Download an archive of your data", "下载你的数据存档"],
+    ["Deactivate your account", "停用你的账号"],
+    ["Security and access", "安全与访问权限"],
+    ["Security and account access", "安全与账号访问权限"],
+    ["Security", "安全"],
+    ["Privacy and safety", "隐私和安全"],
+    ["Accessibility", "辅助功能"],
+    ["Appearance", "外观"],
+    ["Languages", "语言"],
+    ["Data usage", "数据使用"],
+    ["Additional resources", "其他资源"],
+    ["Accessibility, display, and languages", "辅助功能、显示和语言"],
+    ["Audience and tagging", "受众和圈人"],
+    ["Your posts", "你的帖子"],
+    ["Content you see", "你看到的内容"],
+    ["Mute and block", "隐藏和屏蔽"],
+    ["Muted accounts", "已隐藏的账号"],
+    ["Blocked accounts", "已屏蔽的账号"],
+    ["Muted words", "已隐藏的词语"],
+    ["Direct Messages", "私信"],
+    ["Discoverability and contacts", "可见性与联系人"],
+    ["Ads preferences", "广告偏好"],
+    ["Interests", "兴趣"],
+    ["Topics", "话题"],
+    ["Location information", "位置信息"],
+    ["Filters", "筛选"],
+    ["Preferences", "偏好设置"],
+    ["Push notifications", "推送通知"],
+    ["Email notifications", "邮件通知"],
+    ["Apps and sessions", "应用和会话"],
+    ["Connected apps", "已关联的应用"],
+    ["Sessions", "会话"],
+    ["Password", "密码"],
+    ["Username", "用户名"],
+    ["Phone", "手机"],
+    ["Email", "电子邮件"],
+    ["Country", "国家或地区"],
+    ["Display language", "显示语言"],
+    ["Font size", "字号"],
+    ["Background", "背景"],
+    ["Default", "默认"],
+    ["Dark mode", "深色模式"],
+    ["Data saver", "节省流量"],
+    ["Help", "帮助"],
+    ["Terms of Service", "服务条款"],
+    ["Privacy Policy", "隐私政策"],
+    ["Search X", "搜索 X"],
+    ["Premium", "Premium 会员"],
+    ["Translated by Grok", "由 Grok 翻译"],
+    ["Sourced from across X", "来自 X 的更多内容"],
+    ["Your X activity", "你的 X 动态"],
+    ["Cookie Policy", "Cookie 政策"],
+    ["Terms", "条款"],
+    ["Privacy", "隐私"],
+    ["Cookies", "Cookie"],
+    ["Ads Info", "广告信息"],
+    ["Manage what information you see and share on X.", "管理你在 X 上看到和分享的信息。"],
+    ["Audience, media and tagging", "受众、媒体和圈人"],
+    ["Manage what information you allow other people on X to see.", "管理你允许其他 X 用户查看的信息。"],
+    ["Manage the information associated with your posts.", "管理与帖子关联的信息。"],
+    ["Decide what you see on X based on your preferences like interests", "根据兴趣等偏好决定你在 X 上看到的内容"],
+    ["Manage the accounts, words, and notifications that you've muted or blocked.", "管理已隐藏或屏蔽的账号、词语和通知。"],
+    ["Control your discoverability settings and manage contacts you've imported.", "设置其他人如何找到你，并管理已导入的联系人。"],
+    ["About your account", "关于你的账号"],
+    ["Manage the location associated with your account", "管理与账号关联的位置"],
+    ["Data sharing and off-X activity", "数据共享和 X 站外活动"],
+    ["Data sharing and personalization", "数据共享和个性化"],
+    ["Control how X personalizes content and collects and shares certain data.", "控制 X 如何个性化内容以及收集和共享某些数据。"],
+    ["Learn more about privacy on X", "详细了解 X 的隐私保护"],
+    ["Privacy center", "隐私中心"],
+    ["Privacy policy", "隐私政策"],
+    ["Contact us", "联系我们"],
+    ["Manage your account's security and keep track of your account's usage including apps that you have connected to your account.", "管理账号安全并跟踪使用情况，包括已关联的应用。"],
+    ["Manage your account's security.", "管理账号安全。"],
+    ["See information about when you logged into your account and the apps you connected to your account.", "查看账号登录时间和已关联的应用。"],
+    ["Connected accounts", "已关联账号"],
+    ["Manage Google or Apple accounts connected to X to log in.", "管理用于登录 X 的 Google 或 Apple 账号。"],
+    ["Delegate", "委派"],
+    ["Manage your shared accounts.", "管理共享账号。"],
+    ["Parental Controls", "家长控制"],
+    ["Manage your family's linked accounts.", "管理家庭成员关联的账号。"],
+    ["Select the kinds of notifications you get about your activities, interests, and recommendations.", "选择要接收哪些有关动态、兴趣和推荐的通知。"],
+    ["Choose the notifications you'd like to see — and those you don't.", "选择要显示和过滤的通知。"],
+    ["Select your preferences by notification type.", "按通知类型设置偏好。"],
+    ["Manage which languages are used to personalize your X experience.", "管理用于个性化 X 体验的语言。"],
+    ["App and post languages", "应用和帖子语言"],
+    ["Manage aspects of your X experience such as limiting color contrast and motion. These settings affect all the X accounts on this browser.", "调整 X 的颜色对比度和动画效果等。这些设置对本浏览器中的所有 X 账号生效。"],
+    ["Increase color contrast", "提高颜色对比度"],
+    ["Improves legibility by increasing the contrast between text and background colors.", "增大文字与背景的颜色对比度，让文字更易阅读。"],
+    ["Reduce motion", "减少动态效果"],
+    ["Limits the amount of in-app animations, including live engagement counts.", "减少应用内动画，包括实时互动计数动画。"],
+    ["Autoplay", "自动播放"],
+    ["On cellular or Wi-Fi", "使用移动网络或 Wi-Fi 时"],
+    ["Accessibility at X", "X 的辅助功能"],
+    ["These settings affect all the X accounts on this browser.", "这些设置对本浏览器中的所有 X 账号生效。"],
+    ["Color", "颜色"],
+    ["Light", "浅色"],
+    ["Dark", "深色"],
+    ["Use system setting", "跟随系统"],
+    ["Your theme will automatically switch based on your device settings", "主题将根据设备设置自动切换"],
+    ["Limit how X uses some of your network data on this device.", "限制 X 在此设备上的部分网络流量使用。"],
+    ["If selected, X will use less network data.", "选中后，X 将减少网络流量消耗。"],
+    ["Check out other places for helpful information to learn more about X products and services.", "查看其他实用资源，详细了解 X 的产品和服务。"],
+    ["Release notes", "版本说明"],
+    ["Legal", "法律信息"],
+    ["Ads & Business", "广告与业务"],
+    ["Miscellaneous", "其他"],
+    ["About", "关于"],
+    ["Careers", "招聘"],
+    ["Developers", "开发者"],
+    ["Get App", "获取应用"],
+    ["Explore settings", "探索设置"],
+    ["Manage who can see your Spaces listening activity", "管理谁可以看到你在收听哪些空间"],
+    ["Allow followers to see which Spaces you're listening to", "允许关注者查看你正在收听的空间"],
+    ["Keep in mind that even with this setting turned off you will be visible to everyone when you're in a Space. Your followers can always see what Spaces you're hosting, co-hosting or speaking in.", "即使关闭这项设置，空间内的所有人仍能看到你。你的关注者始终可以看到你主持、共同主持或发言的空间。"],
+    ["Ads info", "广告信息"],
+    ["See information about your account, download an archive of your data, or learn about your account deactivation options", "查看账号信息、下载数据存档或了解如何停用账号。"],
+    ["See your account information like your phone number and email address.", "查看你的账号信息，如手机号码和电子邮件地址。"],
+    ["Change your password at any time.", "随时更改你的密码。"],
+    ["Get insights into the type of information stored for your account.", "了解为你的账号存储了哪些类型的信息。"],
+    ["Find out how you can deactivate your account.", "了解如何停用你的账号。"],
+    ["Back", "返回"],
+    ["Go back", "返回"],
+    ["Close", "关闭"],
+    ["Next", "下一步"],
+    ["Previous", "上一步"],
+    ["Done", "完成"],
+    ["Cancel", "取消"],
+    ["Confirm", "确认"],
+    ["Continue", "继续"],
+    ["Save", "保存"],
+    ["Save changes", "保存更改"],
+    ["Delete", "删除"],
+    ["Edit", "编辑"],
+    ["Remove", "移除"],
+    ["Add", "添加"],
+    ["Create", "创建"],
+    ["Clear", "清除"],
+    ["Discard", "放弃"],
+    ["Undo", "撤销"],
+    ["Copy", "复制"],
+    ["Copied", "已复制"],
+    ["Retry", "重试"],
+    ["Try again", "再试一次"],
+    ["Refresh", "刷新"],
+    ["Loading", "加载中"],
+    ["Loading...", "加载中…"],
+    ["Something went wrong. Try reloading.", "出了点问题，请重新加载。"],
+    ["Learn more", "了解更多"],
+    ["Dismiss", "关闭"],
+    ["Got it", "知道了"],
+    ["Yes", "是"],
+    ["No", "否"],
+    ["On", "开启"],
+    ["Off", "关闭"],
+    ["Always", "始终"],
+    ["Never", "从不"]
+  ]);
+  var units = /* @__PURE__ */ new Map([
+    ["post", " 条帖子"],
+    ["reply", " 条回复"],
+    ["repost", " 次转发"],
+    ["like", " 次喜欢"],
+    ["view", " 次浏览"],
+    ["follower", " 位关注者"],
+    ["bookmark", " 次收藏"]
+  ]);
+  var languages = /* @__PURE__ */ new Map();
+  var english = new Intl.DisplayNames("en", { type: "language", fallback: "none" });
+  var chinese = new Intl.DisplayNames("zh-CN", { type: "language", fallback: "none" });
+  for (const code of "en en-GB ja ko es fr de nl it pt ru uk ar id ms th vi hi tr pl sv fi da no el cs fa he bn ur tl fil ro hu ca zh zh-Hans zh-Hant af am az bg bs eu be cy et ga gl gu ha hr hy is ka kk km kn ku ky lo lt lv mk ml mn mr my ne pa ps sk sl sq sr sw ta te tg uz yi yo zu".split(" ")) {
+    const name = english.of(code);
+    if (name) languages.set(name, chinese.of(code) ?? name);
+  }
+  function translateLabel(source, element) {
+    const key = source.replaceAll("’", "'").replaceAll("…", "...");
+    if (key === "Post" && !element.closest('button,[role="button"],[href*="/compose/"]')) return "帖子";
+    if ((key === "Mute" || key === "Unmute" || key === "Next") && element.closest('[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-ft-video-resizable],:fullscreen')) {
+      if (key === "Mute") return "静音";
+      if (key === "Unmute") return "取消静音";
+      if (key === "Next") return "下一个";
+    }
+    const fixed = labels.get(key);
+    if (fixed) return fixed;
+    const account = /^(Follow|Unfollow|Mute|Unmute|Block|Unblock|Report|Log out) (@\w+)$/.exec(key);
+    if (account?.[1] && account[2]) {
+      const action2 = labels.get(account[1]);
+      if (action2) return action2 + " " + account[2];
+    }
+    const translation = /^(Translated from|Automatically translate|Always translate|Never translate) (.+)$/.exec(key);
+    if (translation?.[1] && translation[2]) {
+      const language = translation[2];
+      const prefix = labels.get(translation[1]);
+      if (prefix) return prefix + (languages.get(language) ?? language);
+    }
+    if (location.pathname.startsWith("/settings/language") && element.closest('[role="dialog"]')) {
+      const [name, native] = key.split(" - ");
+      const language = languages.get(name ?? "");
+      if (language && (!native || native === name || native === language)) return language;
+      if (language && native) return language + "（" + native + "）";
+    }
+    if (/^\d/.test(key)) {
+      const parts = key.split(/, |\. /);
+      const translated = parts.map((part) => {
+        const count = /^([\d.,]+[KMB]?) ([a-z]+)$/i.exec(part);
+        if (!count) return labels.get(part);
+        const unit = units.get((count[2] ?? "").toLowerCase().replace(/ies$/, "y").replace(/s$/, ""));
+        return unit && (count[1] ?? "") + unit;
+      });
+      if (translated.every(Boolean)) return translated.join("，");
+    }
+    const joined = /^Joined (\w+) (\d{4})$/.exec(key);
+    if (joined?.[2]) {
+      const month = "January February March April May June July August September October November December".split(" ").indexOf(joined[1] ?? "") + 1;
+      if (month) return joined[2] + "年" + String(month) + "月加入";
+    }
+    return void 0;
+  }
+
+  // src/x-interface.ts
+  var attributes = ["title", "placeholder", "aria-label"];
+  var excluded2 = 'script,style,code,pre,textarea,[contenteditable]:not([contenteditable="false"]),[data-ft-owned]:not([data-ft-owned="long-post-toggle"]),[data-testid="messageEntry"],[data-message-id],[data-testid="User-Name"],[id$="-author"],.x-middot-group';
+  var content = '[data-testid="tweetText"],[data-ft-long-remainder],[data-testid="UserDescription"],[data-testid="UserName"],.whitespace-pre-wrap,[dir="auto"]';
+  var controls = 'button,[role="button"],[role="menuitem"],[role="tab"],[role="tooltip"],[role="option"]';
+  var XInterface = class {
+    observer;
+    originals = /* @__PURE__ */ new Map();
+    update(enabled) {
+      if (enabled === !!this.observer) return;
+      if (!enabled) {
+        this.observer?.disconnect();
+        delete this.observer;
+        for (const node2 of this.originals.keys()) this.restore(node2);
+        return;
+      }
+      this.scan(document.body);
+      this.observer = new MutationObserver((records) => {
+        const added = /* @__PURE__ */ new Set();
+        let removed = false;
+        for (const record3 of records) {
+          if (record3.type === "childList") {
+            if (record3.target instanceof Element && record3.target.closest(excluded2)) continue;
+            for (const node2 of record3.removedNodes) removed ||= node2 instanceof Element || this.originals.has(node2);
+            for (const node2 of record3.addedNodes) added.add(node2);
+          } else if (record3.target.isConnected) this.apply(record3.target, record3.attributeName ?? "");
+        }
+        for (const node2 of added) if (node2.isConnected) this.scan(node2);
+        if (removed) {
+          for (const node2 of this.originals.keys()) if (!node2.isConnected) this.restore(node2);
+        }
+      });
+      this.observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributeFilter: attributes });
+    }
+    scan(root) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+      for (let node2 = root; node2; node2 = walker.nextNode()) {
+        if (node2 instanceof Text) this.apply(node2, "");
+        else if (node2 instanceof Element) {
+          for (const attr of attributes) if (node2.hasAttribute(attr)) this.apply(node2, attr);
+        }
+      }
+    }
+    apply(node2, attr) {
+      const element = node2 instanceof Element ? node2 : node2.parentElement;
+      if (!element) return;
+      const value = attr ? element.getAttribute(attr) : node2.nodeValue;
+      const previous = this.originals.get(node2);
+      if (previous?.get(attr)?.[1] === value) return;
+      previous?.delete(attr);
+      if (!previous?.size) this.originals.delete(node2);
+      if (!value || value.length > 180 || !/[a-z]/i.test(value) || element.closest(excluded2)) return;
+      if (!attr && element.closest(controls + ", " + content)?.matches(content) && !element.matches(controls)) return;
+      const key = value.trim();
+      const label = translateLabel(key, element);
+      if (!label || label === key) return;
+      const translated = !attr && node2.nextSibling instanceof Element && node2.nextSibling.matches('a[href="/settings/languages"]') ? label : value.replace(key, () => label);
+      const entries = previous ?? /* @__PURE__ */ new Map();
+      entries.set(attr, [value, translated]);
+      this.originals.set(node2, entries);
+      if (attr) element.setAttribute(attr, translated);
+      else node2.nodeValue = translated;
+    }
+    restore(node2) {
+      for (const [attr, [source, translated]] of this.originals.get(node2) ?? []) {
+        if (node2 instanceof Element) {
+          if (node2.getAttribute(attr) === translated) node2.setAttribute(attr, source);
+        } else if (node2.nodeValue === translated) node2.nodeValue = source;
+      }
+      this.originals.delete(node2);
     }
   };
 
@@ -7202,9 +8164,21 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
 
 [data-ft-duplicate]{display:none!important}
 [data-ft-word]:focus-visible{outline:1px solid currentColor;outline-offset:2px;border-radius:2px}
-/* Keep post actions together even in the wider reading column. */
-[data-ft-x-right-hidden] article[data-testid="tweet"] [role="group"]:has([data-testid="reply"]):has(:is([data-testid="like"],[data-testid="unlike"])){justify-content:flex-start!important;gap:28px;flex-wrap:wrap}
-[data-ft-x-right-hidden] article[data-testid="tweet"] [role="group"]:has([data-testid="reply"]):has(:is([data-testid="like"],[data-testid="unlike"])) > div{flex:0 0 auto!important;width:auto!important;margin-inline:0!important}
+/* One action layout for legacy tweets and X Web feed, detail and reply rows. */
+/* X Web omits role=group on rows without engagement counts. */
+[data-ft-x-right-hidden] article :is(
+  [role="group"]:has([data-testid="reply"]):has([data-testid="like"],[data-testid="unlike"]),
+  div:has(> [data-engagement-action="reply"]):has(> [data-engagement-action="like"],> [data-engagement-action="unlike"])
+){
+  justify-content:flex-start!important;gap:28px;flex-wrap:wrap;
+  & > div{flex:0 0 auto!important;width:auto!important;margin-inline:0!important}
+  @media(max-width:700px){
+    justify-content:space-between!important;gap:0!important;flex-wrap:nowrap!important;min-width:0!important;
+    & > div{flex:0 1 auto!important;min-width:0!important}
+    & :is(button,[role="button"],a){min-width:0!important;min-height:36px}
+    & span{font-size:12px!important;white-space:nowrap}
+  }
+}
 
 /* HN Reader translation themes, scoped to bilingual translation boxes. */
 [data-ft-owned="translation"][data-translation-theme]:not(.ft-translation-only){--ft-translation-block-chrome:0px;border:0;padding:0;background:none}
@@ -7217,28 +8191,89 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
 /* Preserve bare-text translations, but collapse host markup whitespace around blocks. */
 [data-ft-owned="translation"]:not(:has(> :is(p,ul,ol,blockquote,pre,table,h1,h2,h3,h4))){white-space:pre-wrap}
 /* X Web sizes both rails through CSS variables and a two-column grid. */
+[data-ft-x-layout] main[class*="--x-main-column-width"] li[data-index]{--x-virtual-row-glide:none!important}
+/* X leaves a viewport-sized spacer after the last reply. Once the focal
+   post has scrolled out, keep only the native pager and loading indicator. */
+[data-ft-x-thread] main[class*="--x-main-column-width"] [class*="--x-timeline-max-width"] > ul:has(> li[data-index]):not(:has(a[aria-current="page"][href*="/status/"])) + div[style*="min-height"][style*="vh"]{min-height:0!important}
+[data-ft-x-layout] main[class*="--x-main-column-width"] li[data-index] > [data-navigation-stop][style*="--ft-row-offset"]{translate:0 var(--ft-row-offset)}
+[data-ft-x-layout] main[class*="--x-main-column-width"] [data-suspense-reveal="true"]:has([data-navigation-stop],article > [class~="@container/post"]){animation:none!important}
 [data-ft-x-sidebar-collapsed] div:has(> [data-rail-overflow]){--x-sidebar-open:0!important}
+@media(min-width:701px){
+[data-rail-overflow] #sidebar-compose-post{margin-inline:auto!important}
+[data-rail-overflow] > nav > :is(a,button) svg{width:24px!important;height:24px!important}
+[data-rail-overflow] #sidebar-compose-post svg{width:21px!important;height:21px!important}
+[data-ft-x-layout] [data-rail-overflow] > nav > :is(a,button){height:clamp(34px,5.3vh,42px)!important}
+[data-ft-x-layout] [data-rail-overflow] :is(nav,#sidebar-compose-post) .text-headline2{font-size:14px!important;line-height:19px!important}
+[data-ft-x-layout] main [role="tablist"] [role="tab"]{font-size:14px!important;padding-block:11px!important}
+/* X anchors the popup above or below its trigger. Allow ten actions plus the
+   surrounding padding before falling back to the native scroll area. */
+[data-ft-x-layout] [role="menu"] [role="menuitem"]{
+  font-size:13px!important;line-height:18px!important;gap:8px!important;
+  padding-inline:10px!important;padding-block:clamp(3px,calc((var(--available-height,340px) - 192px) / 20),7px)!important
+}
+[data-ft-x-layout] [role="menu"] [role="menuitem"] > span > svg{width:17px!important;height:17px!important}
+[data-ft-x-layout] [role="menu"] [role="menuitem"] .text-body{font-size:13px!important;line-height:18px!important}
+}
 [data-ft-x-right-hidden] div:has(> main[class*="--x-main-column-width"] + aside){grid-template-columns:minmax(0,1fr)!important}
 [data-ft-x-right-hidden] main[class*="--x-main-column-width"] + aside{display:none!important}
-@media(min-width:1024px){
-[data-ft-x-right-hidden] main[class*="--x-main-column-width"]{max-width:70vw!important}
-}
-[data-navigation-stop] article div[lang][dir="auto"].whitespace-pre-wrap:has([data-ft-owned="translation"]){display:block!important;-webkit-line-clamp:unset!important;overflow:visible!important}
-[data-testid="tweetText"] > [data-ft-owned="translation"]{margin-block:6px 12px}
-/* Short translations hug their text; long paragraphs wrap within the post. */
-:is(article[data-testid="tweet"],[data-navigation-stop] article) [data-ft-owned="translation"]{width:fit-content;max-width:100%;min-width:0;align-self:flex-start}
-:is(article[data-testid="tweet"],[data-navigation-stop] article) [data-ft-owned="translation"]:not(.ft-translation-only){margin-block-start:12px}
-/* The host's line clamp otherwise clips translations inserted between paragraphs. */
-article[data-testid="tweet"] [data-testid="tweetText"]:not([data-ft-long-source]):has([data-ft-owned="translation"]){display:block!important;-webkit-line-clamp:unset!important;line-clamp:unset!important;max-height:none!important;overflow:visible!important}
-:is(article[data-testid="tweet"],[data-navigation-stop] article) [data-ft-owned="translation"]{height:auto;max-height:none;overflow:visible;text-overflow:clip}
-/* Neutralize the post-wide hover fill while preserving child button feedback. */
-article[data-testid="tweet"]{background-color:transparent!important}
-/* Keep X post text at the timeline reading size, including expanded posts. */
-article[data-testid="tweet"] [data-testid="tweetText"],
-article[data-testid="tweet"] [data-testid="tweetText"] [data-ft-owned="translation"],
-article[data-testid="tweet"] [data-testid="tweetText"] + [data-ft-owned="translation"]{font-size:15px!important;line-height:20px!important}
-/* Desktop rails must not reserve space or force a hidden banner onto phones. */
 @media(min-width:701px){
+/* Center the feed on the viewport. X also caps its virtual list independently. */
+[data-ft-x-right-hidden] [class~="group/app-frame"]:has(main[class*="--x-main-column-width"] + aside):not(:has([data-theater-mode])){max-width:none!important}
+[data-ft-x-right-hidden] [class~="group/app-frame"]:not(:has([data-theater-mode])) > .grid:has(> div > main[class*="--x-main-column-width"] + aside){
+  --ft-rail-space:max(15%,calc(72px + 184px * var(--x-sidebar-wide,0)));
+  grid-template-columns:var(--ft-rail-space) minmax(0,1fr) var(--ft-rail-space)!important
+}
+[data-ft-x-right-hidden][data-ft-x-sidebar-collapsed] [class~="group/app-frame"] > .grid{--ft-rail-space:15%!important}
+[data-ft-x-right-hidden] [class~="group/app-frame"] > .grid > div:has(> div > [data-rail-overflow]){justify-self:end;margin-inline-end:clamp(0px,calc(15vw - 72px),48px)}
+[data-ft-x-right-hidden]:not([data-ft-x-sidebar-collapsed]) [class~="group/app-frame"] > .grid > div:has(> div > [data-rail-overflow]){margin-inline-end:0}
+[data-ft-x-right-hidden] main[class*="--x-main-column-width"]{max-width:none!important;--x-timeline-max-width:100%}
+/* The virtual list can reintroduce its own 600px cap inside the wider composer column. */
+[data-ft-x-right-hidden] main[class*="--x-main-column-width"] [class*="--x-timeline-max-width"]{
+  width:100%!important;max-width:100%!important;margin-inline:0!important;box-sizing:border-box
+}
+}
+/* Share post typography, unclamping and translation spacing across both DOMs.
+   X inserts the navigation stop after the first render on detail routes. */
+:is(article[data-testid="tweet"],[data-navigation-stop] article,article:has(> [class~="@container/post"])){
+  background-color:transparent!important;
+  & [data-ft-owned="translation"]{
+    width:fit-content;max-width:100%;min-width:0;align-self:flex-start;
+    height:auto;max-height:none;overflow:visible;text-overflow:clip
+  }
+  & :is([data-testid="tweetText"],div[dir="auto"].whitespace-pre-wrap){
+    &, & [data-ft-owned="translation"], & + [data-ft-owned="translation"]{
+      font-size:calc(15 / var(--x-root-font-size,16) * 1rem * var(--x-font-scale,1))!important;
+      line-height:var(--text-body--line-height,20px)!important
+    }
+    &:not([data-ft-long-source],[data-ft-collapsed-body]):has([data-ft-owned="translation"]){
+      display:block!important;-webkit-line-clamp:unset!important;line-clamp:unset!important;max-height:none!important;overflow:visible!important
+    }
+    & > [data-ft-owned="translation"]{margin-block:6px 12px}
+  }
+  & [data-ft-owned="translation"]:not(.ft-translation-only){margin-block-start:12px}
+}
+[data-ft-zh-gap]{display:block;height:6px;line-height:0;overflow:hidden}
+[data-navigation-stop]:has(> article)::before{background-color:transparent!important}
+@media(min-width:701px){
+/* X detail posts move attachments outside the author column. Restore the
+   timeline gutter and keep the native author, translation and menu controls. */
+/* The initial detail render has no data-navigation-stop ancestor yet. */
+article > [class~="@container/post"] > .flex-col:has(> .gap-2:first-child > .w-10 > [data-post-avatar]):has(> .gap-2:first-child .-ms-12){
+  display:grid!important;grid-template-columns:calc(10 * var(--spacing,4px)) fit-content(55%) minmax(0,1fr) auto;
+  column-gap:calc(2 * var(--spacing,4px));
+  & + .mt-3{margin-inline-start:calc(12 * var(--spacing,4px))}
+  & > *{grid-column:2/-1;min-width:0}
+  & > :first-child, & > :first-child > .flex-1, & > :first-child > .flex-1 > .justify-between{display:contents}
+  & > :first-child > .w-10{grid-area:1/1;height:1.25rem}
+  & > :first-child .-ms-12{grid-area:1/2;margin-inline-start:calc(-12 * var(--spacing,4px))}
+  & > :first-child .-ms-12 > :first-child{height:1.25rem}
+  & > :first-child .-ms-12 > .flex-col{flex-direction:row;align-items:center;gap:4px;flex-wrap:wrap}
+  /* Keep the full Follow hit area without letting it enlarge the author row. */
+  & > :first-child > .flex-1 > .justify-between > :last-child{grid-area:1/4;height:var(--text-body--line-height,20px);align-items:center}
+  & > :nth-child(2):has(svg[data-icon="icon-settings"]):has(svg[data-icon="icon-logo-grok"]){grid-area:1/3;flex-wrap:wrap;align-self:center}
+  & > .whitespace-pre-wrap.text-lead{margin-block-start:calc(-2.5 * var(--spacing,4px))}
+}
+/* Desktop rails must not reserve space or force a hidden banner onto phones. */
 [data-ft-x-sidebar-collapsed] header[role="banner"]{display:flex!important;position:fixed!important;inset:0 auto 0 0;width:72px!important;z-index:100;align-items:center!important;background:Canvas}
 [data-ft-x-sidebar-collapsed][data-ft-x-right-hidden]{--ft-x-content-edge:15vw}
 [data-ft-x-sidebar-collapsed][data-ft-x-right-hidden] header[role="banner"]{left:max(0px,calc(15vw - 120px))!important}
@@ -7278,6 +8313,60 @@ header[role="banner"] [data-testid="SideNav_NewTweet_Button"]::after{content:att
 [data-ft-video-resizable]:not(:fullscreen):not(:has(:fullscreen)):not(:fullscreen *){position:relative!important;width:min(100%,var(--ft-media-fit-width,var(--ft-x-video-width,420px)))!important;max-width:var(--ft-x-video-width,420px)!important;min-width:0!important}
 [data-ft-image-resizable]{position:relative!important;width:100%!important;max-width:var(--ft-x-image-width,420px)!important;min-width:0!important}
 :is([data-ft-video-resizable],[data-ft-image-resizable]){box-sizing:border-box}
+:is([data-ft-video-resizable],[data-ft-image-resizable]) [class~="group/slides"]{--x-carousel-bleed-start:0px!important;--x-carousel-bleed-end:0px!important}
+@media(min-width:701px){
+article :is([data-ft-image-resizable],[data-ft-video-resizable]):not(.snap-center,:fullscreen,:fullscreen *,:has(:fullscreen)){
+  margin-inline:0 auto!important;align-self:flex-start!important
+}
+/* Quoted cards pad the text but mount the attachment outside that padding. */
+article > .p-3:has(div[dir="auto"].whitespace-pre-wrap) + :is([data-ft-image-resizable],[data-ft-video-resizable]):not(.snap-center,:fullscreen,:fullscreen *,:has(:fullscreen)){
+  margin-inline-start:12px!important;
+  max-width:min(calc(100% - 24px),var(--ft-x-video-width,420px))!important;
+  &[data-ft-image-resizable]{max-width:min(calc(100% - 24px),var(--ft-x-image-width,420px))!important}
+}
+/* Keep the native translation controls in the header without moving React nodes. */
+article .flex-col:has(> div:first-child > .x-middot-group):has(> div:nth-child(2) > button svg[data-icon="icon-settings"]):has(> div:nth-child(2) svg[data-icon="icon-logo-grok"]){
+  display:grid!important;grid-template-columns:fit-content(55%) minmax(0,1fr) auto;align-items:center;column-gap:10px;
+  & > div:first-child{display:contents}
+  & > div:first-child > .x-middot-group{grid-column:1;grid-row:1}
+  & > div:first-child > :not(.x-middot-group){grid-column:3;grid-row:1}
+  & > div:nth-child(2){grid-column:2;grid-row:1;min-width:0;flex-wrap:wrap}
+  & > :nth-child(n+3){grid-column:1/-1}
+}
+/* Some quotes nest the translated body in a single extra flex column. */
+article .flex-col:has(> div:first-child > .x-middot-group):has(> div:nth-child(2) > .flex-col:only-child > div:first-child > button svg[data-icon="icon-settings"]){
+  display:grid!important;grid-template-columns:fit-content(55%) minmax(0,1fr);align-items:center;column-gap:10px;
+  & > div:nth-child(2), & > div:nth-child(2) > .flex-col{display:contents}
+  & > div:nth-child(2) > .flex-col > div:first-child{min-width:0;flex-wrap:wrap}
+  & > div:nth-child(2) > .flex-col > :nth-child(n+2), & > :nth-child(n+3){grid-column:1/-1}
+}
+}
+/* Release X's percentage spacer. Proportional flex bases shrink together,
+   keeping the entire row at one height without cropping the media. */
+@media(min-width:701px) and (pointer:fine){
+article [class~="group/slides"]:has(.snap-center:is([data-ft-image-resizable],[data-ft-video-resizable])){
+  --x-carousel-bleed-start:0px!important;--x-carousel-bleed-end:0px!important;height:auto!important
+}
+article div[style*="padding-bottom"]:has(> div > [class~="group/slides"] .snap-center:is([data-ft-image-resizable],[data-ft-video-resizable])){padding-bottom:0!important;height:auto!important}
+article div[style*="padding-bottom"] > div:has(> [class~="group/slides"] .snap-center:is([data-ft-image-resizable],[data-ft-video-resizable])){position:relative!important;inset:auto!important}
+article [class~="group/slides"] .overflow-x-auto:has(> .snap-center:is([data-ft-image-resizable],[data-ft-video-resizable])){
+  --ft-gap:6px;--ft-min-tile:180px;
+  height:auto!important;align-items:flex-start;justify-content:flex-start;gap:var(--ft-gap);scroll-snap-type:x proximity
+}
+article [class~="group/slides"] .overflow-x-auto > .snap-center:is([data-ft-image-resizable],[data-ft-video-resizable]):not(:fullscreen):not(:has(:fullscreen)){
+  --ft-target:var(--ft-x-gallery-height,315px);
+  --ft-floor:135px;
+  @supports (width:calc(1px * sibling-count())) and (width:calc(1px * sign(1px))){
+    --ft-required:calc((var(--ft-min-tile) + var(--ft-gap)) * sibling-count() - var(--ft-gap));
+    --ft-floor:max(135px,calc(var(--ft-target) * sign(var(--ft-required) - 100%)))
+  }
+  flex:0 1 calc(var(--ft-ratio) * var(--ft-target))!important;
+  min-width:min(100%,calc(var(--ft-ratio) * var(--ft-x-gallery-height,var(--ft-floor))))!important;
+  max-width:100%!important;width:auto!important;height:auto!important;aspect-ratio:var(--ft-ratio)!important;
+  align-self:flex-start;scroll-snap-align:start
+}
+article [class~="group/slides"] .snap-center:is([data-ft-image-resizable],[data-ft-video-resizable]) :is(img[src*="pbs.twimg.com/media/"],video){width:100%!important;height:100%!important;object-fit:contain!important}
+}
 /* Reddit media slots retain their native player/gallery and share only resize controls. */
 [data-ft-reddit-media]{--ft-x-image-width:var(--ft-reddit-image-width,420px);--ft-x-video-width:var(--ft-reddit-video-width,420px);box-sizing:border-box;align-self:flex-start}
 [data-ft-reddit-media]:not(:fullscreen):not(:has(:fullscreen)):not(:fullscreen *){height:auto!important;min-height:0!important}
@@ -7320,7 +8409,7 @@ header[role="banner"] [data-testid="SideNav_NewTweet_Button"]::after{content:att
 [data-ft-video-resizable]:not(:fullscreen):not(:has(:fullscreen)):not(:fullscreen *),[data-ft-image-resizable]{width:100%!important;max-width:100%!important;min-width:0!important;align-self:stretch}
 [data-ft-owned="video-resize"]{display:none!important;pointer-events:none!important}
 }
-[data-ft-x-hide-icons] :is([data-testid="GrokDrawer"],[data-testid="chat-drawer-root"]){display:none!important}
+[data-ft-x-hide-icons] :is([data-testid="GrokDrawer"],[data-testid="chat-drawer-root"],[data-slot="xds-dock-window"][data-closed]:has(> [data-slot="xds-dock-launcher"])){display:none!important}
 @media(min-width:701px){
 [data-ft-x-sidebar-collapsed][data-ft-x-right-hidden] main[role="main"]{align-items:center!important;width:100%;min-width:0}
 [data-ft-x-sidebar-collapsed][data-ft-x-right-hidden] main[role="main"] > div{width:70vw!important;max-width:70vw!important;min-width:0!important;margin-inline:auto!important}
@@ -7328,10 +8417,16 @@ header[role="banner"] [data-testid="SideNav_NewTweet_Button"]::after{content:att
 }
 [data-ft-x-hidden-icon]{display:none!important}
 [data-ft-x-ad]{display:none!important}
+/* X's virtual list ignores zero-height measurements. */
+[data-navigation-stop][data-ft-x-ad]{display:block!important;height:1px!important;min-height:0!important;padding:0!important;overflow:hidden!important;visibility:hidden!important}
+[data-navigation-stop][data-ft-x-ad] > *{display:none!important}
 [data-ft-reddit-ad]{display:none!important}
 [data-ft-x-sidebar-collapsed][data-ft-x-right-hidden] [data-testid="primaryColumn"] div:has(> section [data-testid="cellInnerDiv"]){width:100%!important;max-width:none!important}
 /* Never hide a shared heading or navigation container. */
 @media(min-width:701px){
+/* X replaces the native heading on route changes. Match the replacement
+   before the deferred navigation scan, only while our toggle is present. */
+:is(div,h1):has(> a[aria-label="X"]):has(+ [data-rail-overflow] > [data-ft-owned="x-sidebar-brand"]):not(:has(nav)){display:none!important}
 a[data-ft-x-native-logo]:not(:has(nav)):not(:has([data-ft-owned="x-sidebar-toggle"])){display:none!important}
 header[role="banner"] h1:has(> a[data-ft-x-native-logo]):not(:has(nav)):not(:has([data-ft-owned="x-sidebar-toggle"])){display:none!important}
 }
@@ -7363,6 +8458,7 @@ header[role="banner"] h1:has(> a[data-ft-x-native-logo]):not(:has(nav)):not(:has
 [data-ft-x-search-surface] [role="listbox"]{max-height:60dvh!important;overflow-y:auto!important;overscroll-behavior:contain}
 
 /* Keep the preview's final sentence and translation whole; defer the remainder. */
+[data-ft-collapsed-body],[data-ft-collapsed-body] + [data-ft-owned="translation"]{display:none!important}
 [data-ft-long-source],[data-ft-long-more]{display:none!important}
 [data-ft-long-post] .ft-long-post-viewport{overflow-anchor:none}
 [data-ft-long-post] [data-testid="tweetText"]{white-space:pre-wrap}
@@ -7393,15 +8489,18 @@ article[data-testid="tweet"] div:has(> [data-testid="Tweet-User-Avatar"]){width:
 article[data-testid="tweet"] [data-testid="Tweet-User-Avatar"]{width:28px!important;height:28px!important;min-width:28px!important;max-width:28px!important;flex:0 0 auto!important}
 /* X sets 40px inline on this deeper container, below the outer avatar slot. */
 article[data-testid="tweet"] [data-testid="Tweet-User-Avatar"] [data-testid^="UserAvatar-Container-"]{width:28px!important;height:28px!important;min-width:0!important;max-width:100%!important}
-/* Keep counts and share controls together without the desktop wrapping gap. */
-[data-ft-x-right-hidden] article[data-testid="tweet"] [role="group"]:has([data-testid="reply"]):has(:is([data-testid="like"],[data-testid="unlike"])){justify-content:space-between!important;gap:0!important;flex-wrap:nowrap!important;min-width:0!important}
-[data-ft-x-right-hidden] article[data-testid="tweet"] [role="group"]:has([data-testid="reply"]):has(:is([data-testid="like"],[data-testid="unlike"])) > div{flex:0 1 auto!important;min-width:0!important}
-[data-ft-x-right-hidden] article[data-testid="tweet"] [role="group"]:has([data-testid="reply"]):has(:is([data-testid="like"],[data-testid="unlike"])) :is(button,[role="button"],a){min-width:0!important;min-height:36px}
-[data-ft-x-right-hidden] article[data-testid="tweet"] [role="group"]:has([data-testid="reply"]):has(:is([data-testid="like"],[data-testid="unlike"])) span{font-size:12px!important;white-space:nowrap}
+article .gap-2:has(> .w-10 > [data-post-avatar]){
+  column-gap:6px!important;
+  & > .w-10{width:28px!important;flex:0 0 28px!important}
+  & [data-post-avatar] > .size-10, & .-ms-12 .x-avatar{width:28px!important;height:28px!important}
+  & .-ms-12{margin-inline-start:-34px!important;column-gap:6px!important}
+}
 }
 `;
     document.head.append(style);
     let settings = loadSettings();
+    const xUI = isXSite() ? new XInterface() : void 0;
+    xUI?.update(settings.xTranslateUI);
     const fonts = mountFontStyles(settings.fonts);
     const layout = new XLayout(settings, (collapsed) => {
       settings = { ...settings, xCollapseSidebar: collapsed };
@@ -7418,11 +8517,12 @@ article[data-testid="tweet"] [data-testid="Tweet-User-Avatar"] [data-testid^="Us
       if (settings.enabled) runtime = new RedditRuntime(settings, new TranslationService(settings, cache));
     };
     const removeControls = mountControls(() => ({ ...settings, translationOnly: loadTranslationOnly() }), (next) => {
-      const styleOnly = JSON.stringify({ ...settings, fonts: next.fonts, translationTheme: next.translationTheme, xCollapseSidebar: next.xCollapseSidebar, xHideFloatingIcons: next.xHideFloatingIcons, xHideRightSidebar: next.xHideRightSidebar, xHideAds: next.xHideAds }) === JSON.stringify(next);
+      const styleOnly = JSON.stringify({ ...settings, fonts: next.fonts, translationTheme: next.translationTheme, xCollapseSidebar: next.xCollapseSidebar, xHideFloatingIcons: next.xHideFloatingIcons, xHideRightSidebar: next.xHideRightSidebar, xHideAds: next.xHideAds, xTranslateUI: next.xTranslateUI }) === JSON.stringify(next);
       settings = next;
       saveTranslationOnly(next.translationOnly);
       saveSettings(next);
       layout.update(next);
+      xUI?.update(next.xTranslateUI);
       fonts.update(next.fonts);
       if (styleOnly && runtime) runtime.setTranslationTheme(next.translationTheme);
       else restart();
@@ -7430,7 +8530,7 @@ article[data-testid="tweet"] [data-testid="Tweet-User-Avatar"] [data-testid^="Us
       const next = { ...settings, ai: { ...settings.ai, baseUrl, apiKey } };
       saveSettings(next);
       settings = next;
-    });
+    }, (kind) => layout.mediaSize(kind));
     restart();
     window.addEventListener("pagehide", (event) => {
       cache.flush();
@@ -7439,6 +8539,7 @@ article[data-testid="tweet"] [data-testid="Tweet-User-Avatar"] [data-testid^="Us
       runtime = void 0;
       search.destroy();
       layout.destroy();
+      xUI?.update(false);
       redditMedia.destroy();
       redditAds.destroy();
       removeControls();

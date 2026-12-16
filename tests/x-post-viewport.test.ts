@@ -176,6 +176,51 @@ function postModal() {
   return { surface, target, scrollModal };
 }
 
+it('positions an X Web post on insertion without the legacy modal delay', async () => {
+  document.body.innerHTML = '<main class="max-w-(--x-main-column-width)"><button aria-label="Back"></button></main>';
+  path.pathname = '/person/status/123';
+  view.reconcile();
+  const main = document.querySelector('main')!;
+  main.insertAdjacentHTML('beforeend', '<div data-navigation-stop><article><a aria-current="page" href="/person/status/123"></a></article></div>');
+  main.querySelector('article')!.getBoundingClientRect = () => ({ top: 700 - y, height: 150 } as DOMRect);
+  await Promise.resolve();
+  expect(y).toBe(688);
+  expect(scroll).toHaveBeenCalledOnce();
+});
+
+it('closes a temporary gap in returning virtual rows without scrolling the surrounding posts', async () => {
+  const main = '<main class="max-w-(--x-main-column-width)"><ul>';
+  const row = (id: number) => `<li data-index="${id}" style="position:absolute"><div data-navigation-stop><article><a id="post-time" href="/person/status/${id}"></a></article></div></li>`;
+  document.body.innerHTML = main + row(123) + '</ul></main>';
+  const source = document.querySelector('article')!;
+  source.getBoundingClientRect = () => ({ top: 220, bottom: 420, height: 200 } as DOMRect);
+  source.click();
+  path.pathname = '/person/status/123';
+  view.reconcile();
+  document.body.innerHTML = main + row(122) + row(123) + row(124) + '</ul></main>';
+  let gap = 197;
+  const rows = [...document.querySelectorAll('li')];
+  rows.forEach((item, index) => {
+    item.getBoundingClientRect = () => {
+      const top = 8 + index * 200 + (index ? gap : 0);
+      return { top, height: 200, bottom: top + 200 } as DOMRect;
+    };
+  });
+  const card = rows[1]!.querySelector('div')!;
+  card.querySelector('article')!.getBoundingClientRect = () => ({
+    top: 220 + gap + (parseFloat(card.style.getPropertyValue('--ft-row-offset')) || 0), height: 175,
+  } as DOMRect);
+  path.pathname = '/home';
+  view.reconcile();
+  expect(card.style.getPropertyValue('--ft-row-offset')).toBe('-197px');
+  expect(rows[2]!.querySelector('div')!.style.getPropertyValue('--ft-row-offset')).toBe('-197px');
+  gap = 0;
+  rows[1]!.style.transform = 'translateY(200px)';
+  await vi.advanceTimersByTimeAsync(32);
+  expect(card.style.getPropertyValue('--ft-row-offset')).toBe('');
+  expect(scroll).not.toHaveBeenCalled();
+});
+
 it('opens the route target below the sticky header, ignoring the parent thread and retained background', async () => {
   article(520, 180); const { surface, scrollModal } = postModal();
   path.pathname = '/person/status/123'; view.reconcile();

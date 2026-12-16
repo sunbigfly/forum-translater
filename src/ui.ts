@@ -6,7 +6,8 @@ import { readTranslationMetrics } from './translation/metrics';
 import { OWNED } from './reddit';
 import { requestJson } from './translation/provider';
 import { normalizeAiBaseUrl, normalizeSettings, validateAiProfile, type Settings } from './settings';
-export function mountControls(read: () => Settings, save: (settings: Settings) => void, clearCache: () => void, saveCredentials?: (baseUrl: string, apiKey: string) => void): () => void {
+type MediaSize = { readonly savedWidth: number; saveWidth(width: number): void };
+export function mountControls(read: () => Settings, save: (settings: Settings) => void, clearCache: () => void, saveCredentials?: (baseUrl: string, apiKey: string) => void, mediaSize?: (kind: 'image' | 'video') => MediaSize | undefined): () => void {
   const host = document.createElement('div'); host.dataset.ftOwned = 'controls'; host.hidden = true; document.body.append(host);
   const shadow = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style');
@@ -112,11 +113,26 @@ export function mountControls(read: () => Settings, save: (settings: Settings) =
     const after = input('after', '向下预加载（像素）', 'number', String(current.after));
     const prefetchHint = document.createElement('p'); prefetchHint.textContent = '上下预加载合计最多三屏，按当前窗口高度计算。';
     after.parentElement?.after(prefetchHint);
+    const widths = new Map<HTMLInputElement, MediaSize>();
     if (isXSite()) {
       input('xCollapseSidebar', 'X 左侧导航仅显示图标（悬停 X 标志可展开）', 'checkbox', current.xCollapseSidebar);
       input('xHideRightSidebar', '隐藏 X 右栏（左右栏收起时正文占页宽 70%，居中）', 'checkbox', current.xHideRightSidebar);
+      input('xTranslateUI', '将 X 全站菜单和界面翻译为中文', 'checkbox', current.xTranslateUI);
       input('xHideAds', '隐藏 X 信息流广告（取消勾选恢复）', 'checkbox', current.xHideAds);
       input('xHideFloatingIcons', '隐藏 X 右下角 Grok / 聊天悬浮入口（取消勾选恢复）', 'checkbox', current.xHideFloatingIcons);
+      for (const [kind, label] of [['video', '视频宽度（像素）'], ['image', '图片宽度（像素）']] as const) {
+        const size = mediaSize?.(kind);
+        if (!size) continue;
+        const field = input(kind + 'Width', label, 'number', String(Math.round(size.savedWidth)));
+        field.min = '180'; field.max = '2400'; field.step = '1'; field.required = true;
+        field.defaultValue = field.value;
+        widths.set(field, size);
+      }
+      if (widths.size) {
+        const hint = document.createElement('p');
+        hint.textContent = '桌面端单个视频和单张图片分别记忆宽度，拖动边缘也会更新。联排媒体单独记忆整行高度。';
+        target.append(hint);
+      }
     }
     target = api;
     const label = document.createElement('label'); label.textContent = '翻译服务';
@@ -213,7 +229,7 @@ export function mountControls(read: () => Settings, save: (settings: Settings) =
       if (fontControls && !fontControls.valid()) { activate('fonts'); fontSection?.querySelector<HTMLInputElement>('input:invalid')?.reportValidity(); return; }
       next.fonts = fontControls?.read() ?? current.fonts;
       next.translationTheme = theme.value as TranslationTheme;
-      for (const name of ['xCollapseSidebar', 'xHideFloatingIcons', 'xHideRightSidebar', 'xHideAds'] as const) { const field = fields.get(name); if (field instanceof HTMLInputElement) next[name] = field.checked; }
+      for (const name of ['xCollapseSidebar', 'xHideFloatingIcons', 'xHideRightSidebar', 'xHideAds', 'xTranslateUI'] as const) { const field = fields.get(name); if (field instanceof HTMLInputElement) next[name] = field.checked; }
       for (const name of ['enabled', 'title', 'body', 'comment', 'translationOnly', 'vocabulary'] as const) next[name] = (fields.get(name) as HTMLInputElement).checked;
       for (const name of ['before', 'after'] as const) next[name] = Number(fields.get(name)?.value);
       next.provider = provider.value === 'ai' ? 'ai' : provider.value === 'microsoft' ? 'microsoft' : 'google';
@@ -228,6 +244,7 @@ export function mountControls(read: () => Settings, save: (settings: Settings) =
       for (const field of fields.values()) {
         if (!field.matches(':disabled') && !field.checkValidity()) { activate(aiFields.contains(field) || field === provider ? 'api' : 'scope'); field.reportValidity(); return; }
       }
+      for (const [field, size] of widths) if (field.value !== field.defaultValue) size.saveWidth(field.valueAsNumber);
       save(normalizeSettings(next)); setOpen(false);
     };
   }
@@ -236,6 +253,11 @@ export function mountControls(read: () => Settings, save: (settings: Settings) =
     if (!open) stopWordSpeech(shadow);
     modelRequest?.abort(); clearTimeout(modelTimer);
     if (open) {
+      // X can remove the host during hydration while the userscript menu survives.
+      if (!host.isConnected) {
+        if (dialog.open) dialog.close();
+        document.body.append(host);
+      }
       if (panel.hidden) previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       render();
     }

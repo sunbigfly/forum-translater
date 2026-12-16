@@ -29,9 +29,21 @@
 
 [data-ft-duplicate]{display:none!important}
 [data-ft-word]:focus-visible{outline:1px solid currentColor;outline-offset:2px;border-radius:2px}
-/* Keep post actions together even in the wider reading column. */
-[data-ft-x-right-hidden] article[data-testid="tweet"] [role="group"]:has([data-testid="reply"]):has(:is([data-testid="like"],[data-testid="unlike"])){justify-content:flex-start!important;gap:28px;flex-wrap:wrap}
-[data-ft-x-right-hidden] article[data-testid="tweet"] [role="group"]:has([data-testid="reply"]):has(:is([data-testid="like"],[data-testid="unlike"])) > div{flex:0 0 auto!important;width:auto!important;margin-inline:0!important}
+/* One action layout for legacy tweets and X Web feed, detail and reply rows. */
+/* X Web omits role=group on rows without engagement counts. */
+[data-ft-x-right-hidden] article :is(
+  [role="group"]:has([data-testid="reply"]):has([data-testid="like"],[data-testid="unlike"]),
+  div:has(> [data-engagement-action="reply"]):has(> [data-engagement-action="like"],> [data-engagement-action="unlike"])
+){
+  justify-content:flex-start!important;gap:28px;flex-wrap:wrap;
+  & > div{flex:0 0 auto!important;width:auto!important;margin-inline:0!important}
+  @media(max-width:700px){
+    justify-content:space-between!important;gap:0!important;flex-wrap:nowrap!important;min-width:0!important;
+    & > div{flex:0 1 auto!important;min-width:0!important}
+    & :is(button,[role="button"],a){min-width:0!important;min-height:36px}
+    & span{font-size:12px!important;white-space:nowrap}
+  }
+}
 
 /* HN Reader translation themes, scoped to bilingual translation boxes. */
 [data-ft-owned="translation"][data-translation-theme]:not(.ft-translation-only){--ft-translation-block-chrome:0px;border:0;padding:0;background:none}
@@ -44,28 +56,89 @@
 /* Preserve bare-text translations, but collapse host markup whitespace around blocks. */
 [data-ft-owned="translation"]:not(:has(> :is(p,ul,ol,blockquote,pre,table,h1,h2,h3,h4))){white-space:pre-wrap}
 /* X Web sizes both rails through CSS variables and a two-column grid. */
+[data-ft-x-layout] main[class*="--x-main-column-width"] li[data-index]{--x-virtual-row-glide:none!important}
+/* X leaves a viewport-sized spacer after the last reply. Once the focal
+   post has scrolled out, keep only the native pager and loading indicator. */
+[data-ft-x-thread] main[class*="--x-main-column-width"] [class*="--x-timeline-max-width"] > ul:has(> li[data-index]):not(:has(a[aria-current="page"][href*="/status/"])) + div[style*="min-height"][style*="vh"]{min-height:0!important}
+[data-ft-x-layout] main[class*="--x-main-column-width"] li[data-index] > [data-navigation-stop][style*="--ft-row-offset"]{translate:0 var(--ft-row-offset)}
+[data-ft-x-layout] main[class*="--x-main-column-width"] [data-suspense-reveal="true"]:has([data-navigation-stop],article > [class~="@container/post"]){animation:none!important}
 [data-ft-x-sidebar-collapsed] div:has(> [data-rail-overflow]){--x-sidebar-open:0!important}
+@media(min-width:701px){
+[data-rail-overflow] #sidebar-compose-post{margin-inline:auto!important}
+[data-rail-overflow] > nav > :is(a,button) svg{width:24px!important;height:24px!important}
+[data-rail-overflow] #sidebar-compose-post svg{width:21px!important;height:21px!important}
+[data-ft-x-layout] [data-rail-overflow] > nav > :is(a,button){height:clamp(34px,5.3vh,42px)!important}
+[data-ft-x-layout] [data-rail-overflow] :is(nav,#sidebar-compose-post) .text-headline2{font-size:14px!important;line-height:19px!important}
+[data-ft-x-layout] main [role="tablist"] [role="tab"]{font-size:14px!important;padding-block:11px!important}
+/* X anchors the popup above or below its trigger. Allow ten actions plus the
+   surrounding padding before falling back to the native scroll area. */
+[data-ft-x-layout] [role="menu"] [role="menuitem"]{
+  font-size:13px!important;line-height:18px!important;gap:8px!important;
+  padding-inline:10px!important;padding-block:clamp(3px,calc((var(--available-height,340px) - 192px) / 20),7px)!important
+}
+[data-ft-x-layout] [role="menu"] [role="menuitem"] > span > svg{width:17px!important;height:17px!important}
+[data-ft-x-layout] [role="menu"] [role="menuitem"] .text-body{font-size:13px!important;line-height:18px!important}
+}
 [data-ft-x-right-hidden] div:has(> main[class*="--x-main-column-width"] + aside){grid-template-columns:minmax(0,1fr)!important}
 [data-ft-x-right-hidden] main[class*="--x-main-column-width"] + aside{display:none!important}
-@media(min-width:1024px){
-[data-ft-x-right-hidden] main[class*="--x-main-column-width"]{max-width:70vw!important}
-}
-[data-navigation-stop] article div[lang][dir="auto"].whitespace-pre-wrap:has([data-ft-owned="translation"]){display:block!important;-webkit-line-clamp:unset!important;overflow:visible!important}
-[data-testid="tweetText"] > [data-ft-owned="translation"]{margin-block:6px 12px}
-/* Short translations hug their text; long paragraphs wrap within the post. */
-:is(article[data-testid="tweet"],[data-navigation-stop] article) [data-ft-owned="translation"]{width:fit-content;max-width:100%;min-width:0;align-self:flex-start}
-:is(article[data-testid="tweet"],[data-navigation-stop] article) [data-ft-owned="translation"]:not(.ft-translation-only){margin-block-start:12px}
-/* The host's line clamp otherwise clips translations inserted between paragraphs. */
-article[data-testid="tweet"] [data-testid="tweetText"]:not([data-ft-long-source]):has([data-ft-owned="translation"]){display:block!important;-webkit-line-clamp:unset!important;line-clamp:unset!important;max-height:none!important;overflow:visible!important}
-:is(article[data-testid="tweet"],[data-navigation-stop] article) [data-ft-owned="translation"]{height:auto;max-height:none;overflow:visible;text-overflow:clip}
-/* Neutralize the post-wide hover fill while preserving child button feedback. */
-article[data-testid="tweet"]{background-color:transparent!important}
-/* Keep X post text at the timeline reading size, including expanded posts. */
-article[data-testid="tweet"] [data-testid="tweetText"],
-article[data-testid="tweet"] [data-testid="tweetText"] [data-ft-owned="translation"],
-article[data-testid="tweet"] [data-testid="tweetText"] + [data-ft-owned="translation"]{font-size:15px!important;line-height:20px!important}
-/* Desktop rails must not reserve space or force a hidden banner onto phones. */
 @media(min-width:701px){
+/* Center the feed on the viewport. X also caps its virtual list independently. */
+[data-ft-x-right-hidden] [class~="group/app-frame"]:has(main[class*="--x-main-column-width"] + aside):not(:has([data-theater-mode])){max-width:none!important}
+[data-ft-x-right-hidden] [class~="group/app-frame"]:not(:has([data-theater-mode])) > .grid:has(> div > main[class*="--x-main-column-width"] + aside){
+  --ft-rail-space:max(15%,calc(72px + 184px * var(--x-sidebar-wide,0)));
+  grid-template-columns:var(--ft-rail-space) minmax(0,1fr) var(--ft-rail-space)!important
+}
+[data-ft-x-right-hidden][data-ft-x-sidebar-collapsed] [class~="group/app-frame"] > .grid{--ft-rail-space:15%!important}
+[data-ft-x-right-hidden] [class~="group/app-frame"] > .grid > div:has(> div > [data-rail-overflow]){justify-self:end;margin-inline-end:clamp(0px,calc(15vw - 72px),48px)}
+[data-ft-x-right-hidden]:not([data-ft-x-sidebar-collapsed]) [class~="group/app-frame"] > .grid > div:has(> div > [data-rail-overflow]){margin-inline-end:0}
+[data-ft-x-right-hidden] main[class*="--x-main-column-width"]{max-width:none!important;--x-timeline-max-width:100%}
+/* The virtual list can reintroduce its own 600px cap inside the wider composer column. */
+[data-ft-x-right-hidden] main[class*="--x-main-column-width"] [class*="--x-timeline-max-width"]{
+  width:100%!important;max-width:100%!important;margin-inline:0!important;box-sizing:border-box
+}
+}
+/* Share post typography, unclamping and translation spacing across both DOMs.
+   X inserts the navigation stop after the first render on detail routes. */
+:is(article[data-testid="tweet"],[data-navigation-stop] article,article:has(> [class~="@container/post"])){
+  background-color:transparent!important;
+  & [data-ft-owned="translation"]{
+    width:fit-content;max-width:100%;min-width:0;align-self:flex-start;
+    height:auto;max-height:none;overflow:visible;text-overflow:clip
+  }
+  & :is([data-testid="tweetText"],div[dir="auto"].whitespace-pre-wrap){
+    &, & [data-ft-owned="translation"], & + [data-ft-owned="translation"]{
+      font-size:calc(15 / var(--x-root-font-size,16) * 1rem * var(--x-font-scale,1))!important;
+      line-height:var(--text-body--line-height,20px)!important
+    }
+    &:not([data-ft-long-source],[data-ft-collapsed-body]):has([data-ft-owned="translation"]){
+      display:block!important;-webkit-line-clamp:unset!important;line-clamp:unset!important;max-height:none!important;overflow:visible!important
+    }
+    & > [data-ft-owned="translation"]{margin-block:6px 12px}
+  }
+  & [data-ft-owned="translation"]:not(.ft-translation-only){margin-block-start:12px}
+}
+[data-ft-zh-gap]{display:block;height:6px;line-height:0;overflow:hidden}
+[data-navigation-stop]:has(> article)::before{background-color:transparent!important}
+@media(min-width:701px){
+/* X detail posts move attachments outside the author column. Restore the
+   timeline gutter and keep the native author, translation and menu controls. */
+/* The initial detail render has no data-navigation-stop ancestor yet. */
+article > [class~="@container/post"] > .flex-col:has(> .gap-2:first-child > .w-10 > [data-post-avatar]):has(> .gap-2:first-child .-ms-12){
+  display:grid!important;grid-template-columns:calc(10 * var(--spacing,4px)) fit-content(55%) minmax(0,1fr) auto;
+  column-gap:calc(2 * var(--spacing,4px));
+  & + .mt-3{margin-inline-start:calc(12 * var(--spacing,4px))}
+  & > *{grid-column:2/-1;min-width:0}
+  & > :first-child, & > :first-child > .flex-1, & > :first-child > .flex-1 > .justify-between{display:contents}
+  & > :first-child > .w-10{grid-area:1/1;height:1.25rem}
+  & > :first-child .-ms-12{grid-area:1/2;margin-inline-start:calc(-12 * var(--spacing,4px))}
+  & > :first-child .-ms-12 > :first-child{height:1.25rem}
+  & > :first-child .-ms-12 > .flex-col{flex-direction:row;align-items:center;gap:4px;flex-wrap:wrap}
+  /* Keep the full Follow hit area without letting it enlarge the author row. */
+  & > :first-child > .flex-1 > .justify-between > :last-child{grid-area:1/4;height:var(--text-body--line-height,20px);align-items:center}
+  & > :nth-child(2):has(svg[data-icon="icon-settings"]):has(svg[data-icon="icon-logo-grok"]){grid-area:1/3;flex-wrap:wrap;align-self:center}
+  & > .whitespace-pre-wrap.text-lead{margin-block-start:calc(-2.5 * var(--spacing,4px))}
+}
+/* Desktop rails must not reserve space or force a hidden banner onto phones. */
 [data-ft-x-sidebar-collapsed] header[role="banner"]{display:flex!important;position:fixed!important;inset:0 auto 0 0;width:72px!important;z-index:100;align-items:center!important;background:Canvas}
 [data-ft-x-sidebar-collapsed][data-ft-x-right-hidden]{--ft-x-content-edge:15vw}
 [data-ft-x-sidebar-collapsed][data-ft-x-right-hidden] header[role="banner"]{left:max(0px,calc(15vw - 120px))!important}
@@ -105,6 +178,60 @@ header[role="banner"] [data-testid="SideNav_NewTweet_Button"]::after{content:att
 [data-ft-video-resizable]:not(:fullscreen):not(:has(:fullscreen)):not(:fullscreen *){position:relative!important;width:min(100%,var(--ft-media-fit-width,var(--ft-x-video-width,420px)))!important;max-width:var(--ft-x-video-width,420px)!important;min-width:0!important}
 [data-ft-image-resizable]{position:relative!important;width:100%!important;max-width:var(--ft-x-image-width,420px)!important;min-width:0!important}
 :is([data-ft-video-resizable],[data-ft-image-resizable]){box-sizing:border-box}
+:is([data-ft-video-resizable],[data-ft-image-resizable]) [class~="group/slides"]{--x-carousel-bleed-start:0px!important;--x-carousel-bleed-end:0px!important}
+@media(min-width:701px){
+article :is([data-ft-image-resizable],[data-ft-video-resizable]):not(.snap-center,:fullscreen,:fullscreen *,:has(:fullscreen)){
+  margin-inline:0 auto!important;align-self:flex-start!important
+}
+/* Quoted cards pad the text but mount the attachment outside that padding. */
+article > .p-3:has(div[dir="auto"].whitespace-pre-wrap) + :is([data-ft-image-resizable],[data-ft-video-resizable]):not(.snap-center,:fullscreen,:fullscreen *,:has(:fullscreen)){
+  margin-inline-start:12px!important;
+  max-width:min(calc(100% - 24px),var(--ft-x-video-width,420px))!important;
+  &[data-ft-image-resizable]{max-width:min(calc(100% - 24px),var(--ft-x-image-width,420px))!important}
+}
+/* Keep the native translation controls in the header without moving React nodes. */
+article .flex-col:has(> div:first-child > .x-middot-group):has(> div:nth-child(2) > button svg[data-icon="icon-settings"]):has(> div:nth-child(2) svg[data-icon="icon-logo-grok"]){
+  display:grid!important;grid-template-columns:fit-content(55%) minmax(0,1fr) auto;align-items:center;column-gap:10px;
+  & > div:first-child{display:contents}
+  & > div:first-child > .x-middot-group{grid-column:1;grid-row:1}
+  & > div:first-child > :not(.x-middot-group){grid-column:3;grid-row:1}
+  & > div:nth-child(2){grid-column:2;grid-row:1;min-width:0;flex-wrap:wrap}
+  & > :nth-child(n+3){grid-column:1/-1}
+}
+/* Some quotes nest the translated body in a single extra flex column. */
+article .flex-col:has(> div:first-child > .x-middot-group):has(> div:nth-child(2) > .flex-col:only-child > div:first-child > button svg[data-icon="icon-settings"]){
+  display:grid!important;grid-template-columns:fit-content(55%) minmax(0,1fr);align-items:center;column-gap:10px;
+  & > div:nth-child(2), & > div:nth-child(2) > .flex-col{display:contents}
+  & > div:nth-child(2) > .flex-col > div:first-child{min-width:0;flex-wrap:wrap}
+  & > div:nth-child(2) > .flex-col > :nth-child(n+2), & > :nth-child(n+3){grid-column:1/-1}
+}
+}
+/* Release X's percentage spacer. Proportional flex bases shrink together,
+   keeping the entire row at one height without cropping the media. */
+@media(min-width:701px) and (pointer:fine){
+article [class~="group/slides"]:has(.snap-center:is([data-ft-image-resizable],[data-ft-video-resizable])){
+  --x-carousel-bleed-start:0px!important;--x-carousel-bleed-end:0px!important;height:auto!important
+}
+article div[style*="padding-bottom"]:has(> div > [class~="group/slides"] .snap-center:is([data-ft-image-resizable],[data-ft-video-resizable])){padding-bottom:0!important;height:auto!important}
+article div[style*="padding-bottom"] > div:has(> [class~="group/slides"] .snap-center:is([data-ft-image-resizable],[data-ft-video-resizable])){position:relative!important;inset:auto!important}
+article [class~="group/slides"] .overflow-x-auto:has(> .snap-center:is([data-ft-image-resizable],[data-ft-video-resizable])){
+  --ft-gap:6px;--ft-min-tile:180px;
+  height:auto!important;align-items:flex-start;justify-content:flex-start;gap:var(--ft-gap);scroll-snap-type:x proximity
+}
+article [class~="group/slides"] .overflow-x-auto > .snap-center:is([data-ft-image-resizable],[data-ft-video-resizable]):not(:fullscreen):not(:has(:fullscreen)){
+  --ft-target:var(--ft-x-gallery-height,315px);
+  --ft-floor:135px;
+  @supports (width:calc(1px * sibling-count())) and (width:calc(1px * sign(1px))){
+    --ft-required:calc((var(--ft-min-tile) + var(--ft-gap)) * sibling-count() - var(--ft-gap));
+    --ft-floor:max(135px,calc(var(--ft-target) * sign(var(--ft-required) - 100%)))
+  }
+  flex:0 1 calc(var(--ft-ratio) * var(--ft-target))!important;
+  min-width:min(100%,calc(var(--ft-ratio) * var(--ft-x-gallery-height,var(--ft-floor))))!important;
+  max-width:100%!important;width:auto!important;height:auto!important;aspect-ratio:var(--ft-ratio)!important;
+  align-self:flex-start;scroll-snap-align:start
+}
+article [class~="group/slides"] .snap-center:is([data-ft-image-resizable],[data-ft-video-resizable]) :is(img[src*="pbs.twimg.com/media/"],video){width:100%!important;height:100%!important;object-fit:contain!important}
+}
 /* Reddit media slots retain their native player/gallery and share only resize controls. */
 [data-ft-reddit-media]{--ft-x-image-width:var(--ft-reddit-image-width,420px);--ft-x-video-width:var(--ft-reddit-video-width,420px);box-sizing:border-box;align-self:flex-start}
 [data-ft-reddit-media]:not(:fullscreen):not(:has(:fullscreen)):not(:fullscreen *){height:auto!important;min-height:0!important}
@@ -147,7 +274,7 @@ header[role="banner"] [data-testid="SideNav_NewTweet_Button"]::after{content:att
 [data-ft-video-resizable]:not(:fullscreen):not(:has(:fullscreen)):not(:fullscreen *),[data-ft-image-resizable]{width:100%!important;max-width:100%!important;min-width:0!important;align-self:stretch}
 [data-ft-owned="video-resize"]{display:none!important;pointer-events:none!important}
 }
-[data-ft-x-hide-icons] :is([data-testid="GrokDrawer"],[data-testid="chat-drawer-root"]){display:none!important}
+[data-ft-x-hide-icons] :is([data-testid="GrokDrawer"],[data-testid="chat-drawer-root"],[data-slot="xds-dock-window"][data-closed]:has(> [data-slot="xds-dock-launcher"])){display:none!important}
 @media(min-width:701px){
 [data-ft-x-sidebar-collapsed][data-ft-x-right-hidden] main[role="main"]{align-items:center!important;width:100%;min-width:0}
 [data-ft-x-sidebar-collapsed][data-ft-x-right-hidden] main[role="main"] > div{width:70vw!important;max-width:70vw!important;min-width:0!important;margin-inline:auto!important}
@@ -155,10 +282,16 @@ header[role="banner"] [data-testid="SideNav_NewTweet_Button"]::after{content:att
 }
 [data-ft-x-hidden-icon]{display:none!important}
 [data-ft-x-ad]{display:none!important}
+/* X's virtual list ignores zero-height measurements. */
+[data-navigation-stop][data-ft-x-ad]{display:block!important;height:1px!important;min-height:0!important;padding:0!important;overflow:hidden!important;visibility:hidden!important}
+[data-navigation-stop][data-ft-x-ad] > *{display:none!important}
 [data-ft-reddit-ad]{display:none!important}
 [data-ft-x-sidebar-collapsed][data-ft-x-right-hidden] [data-testid="primaryColumn"] div:has(> section [data-testid="cellInnerDiv"]){width:100%!important;max-width:none!important}
 /* Never hide a shared heading or navigation container. */
 @media(min-width:701px){
+/* X replaces the native heading on route changes. Match the replacement
+   before the deferred navigation scan, only while our toggle is present. */
+:is(div,h1):has(> a[aria-label="X"]):has(+ [data-rail-overflow] > [data-ft-owned="x-sidebar-brand"]):not(:has(nav)){display:none!important}
 a[data-ft-x-native-logo]:not(:has(nav)):not(:has([data-ft-owned="x-sidebar-toggle"])){display:none!important}
 header[role="banner"] h1:has(> a[data-ft-x-native-logo]):not(:has(nav)):not(:has([data-ft-owned="x-sidebar-toggle"])){display:none!important}
 }
@@ -190,6 +323,7 @@ header[role="banner"] h1:has(> a[data-ft-x-native-logo]):not(:has(nav)):not(:has
 [data-ft-x-search-surface] [role="listbox"]{max-height:60dvh!important;overflow-y:auto!important;overscroll-behavior:contain}
 
 /* Keep the preview's final sentence and translation whole; defer the remainder. */
+[data-ft-collapsed-body],[data-ft-collapsed-body] + [data-ft-owned="translation"]{display:none!important}
 [data-ft-long-source],[data-ft-long-more]{display:none!important}
 [data-ft-long-post] .ft-long-post-viewport{overflow-anchor:none}
 [data-ft-long-post] [data-testid="tweetText"]{white-space:pre-wrap}
@@ -220,9 +354,10 @@ article[data-testid="tweet"] div:has(> [data-testid="Tweet-User-Avatar"]){width:
 article[data-testid="tweet"] [data-testid="Tweet-User-Avatar"]{width:28px!important;height:28px!important;min-width:28px!important;max-width:28px!important;flex:0 0 auto!important}
 /* X sets 40px inline on this deeper container, below the outer avatar slot. */
 article[data-testid="tweet"] [data-testid="Tweet-User-Avatar"] [data-testid^="UserAvatar-Container-"]{width:28px!important;height:28px!important;min-width:0!important;max-width:100%!important}
-/* Keep counts and share controls together without the desktop wrapping gap. */
-[data-ft-x-right-hidden] article[data-testid="tweet"] [role="group"]:has([data-testid="reply"]):has(:is([data-testid="like"],[data-testid="unlike"])){justify-content:space-between!important;gap:0!important;flex-wrap:nowrap!important;min-width:0!important}
-[data-ft-x-right-hidden] article[data-testid="tweet"] [role="group"]:has([data-testid="reply"]):has(:is([data-testid="like"],[data-testid="unlike"])) > div{flex:0 1 auto!important;min-width:0!important}
-[data-ft-x-right-hidden] article[data-testid="tweet"] [role="group"]:has([data-testid="reply"]):has(:is([data-testid="like"],[data-testid="unlike"])) :is(button,[role="button"],a){min-width:0!important;min-height:36px}
-[data-ft-x-right-hidden] article[data-testid="tweet"] [role="group"]:has([data-testid="reply"]):has(:is([data-testid="like"],[data-testid="unlike"])) span{font-size:12px!important;white-space:nowrap}
+article .gap-2:has(> .w-10 > [data-post-avatar]){
+  column-gap:6px!important;
+  & > .w-10{width:28px!important;flex:0 0 28px!important}
+  & [data-post-avatar] > .size-10, & .-ms-12 .x-avatar{width:28px!important;height:28px!important}
+  & .-ms-12{margin-inline-start:-34px!important;column-gap:6px!important}
+}
 }

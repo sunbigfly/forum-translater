@@ -8,6 +8,93 @@ let layout: XLayout | undefined;
 beforeEach(() => { vi.stubGlobal('GM_getValue', (_key: string, fallback: unknown) => fallback); vi.stubGlobal('GM_setValue', vi.fn()); });
 afterEach(() => { layout?.destroy(); layout = undefined; vi.unstubAllGlobals(); document.body.replaceChildren(); });
 
+it('compacts Chinese blank lines without losing text, links or host updates', async () => {
+  vi.stubGlobal('location', { hostname: 'x.com', pathname: '/home' });
+  document.body.innerHTML = '<article><div lang="zh-CN" dir="auto" class="whitespace-pre-wrap"><span>第一行\n第二行\n　\n第三行\n\n\n第四行</span><a href="/x">链接</a></div></article>';
+  const post = document.querySelector('article div')!;
+  const text = post.querySelector('span')!.firstChild as Text;
+  const original = post.textContent;
+  const link = post.querySelector('a');
+  layout = new XLayout(DEFAULTS, vi.fn());
+  expect(post.querySelectorAll('[data-ft-zh-gap]')).toHaveLength(2);
+  expect(post.textContent).toBe(original);
+  expect(post.querySelector('a')).toBe(link);
+  text.data = '加载中';
+  text.data = '更新\n\n展开的内容';
+  await Promise.resolve();
+  expect(post.textContent).toBe('更新\n\n展开的内容链接');
+  expect(post.querySelectorAll('[data-ft-zh-gap]')).toHaveLength(1);
+  post.setAttribute('lang', 'ja');
+  await Promise.resolve();
+  expect(post.querySelector('[data-ft-zh-gap]')).toBeNull();
+  expect(text.data).toBe('更新\n\n展开的内容');
+  post.setAttribute('lang', 'zh');
+  await Promise.resolve();
+  expect(post.querySelectorAll('[data-ft-zh-gap]')).toHaveLength(1);
+  layout.destroy();
+  layout = undefined;
+  expect(text.data).toBe('更新\n\n展开的内容');
+});
+
+it('restores active layout options and saved media sizes after X resets the root during hydration', async () => {
+  vi.stubGlobal('location', { hostname: 'x.com', pathname: '/home' });
+  vi.stubGlobal('GM_getValue', (key: string, fallback: unknown) => {
+    const sizes: Record<string, number> = { 'ft:x-image-width:v1': 367, 'ft:x-video-width:v1': 405, 'ft:x-gallery-height:v1': 381 };
+    return sizes[key] ?? fallback;
+  });
+  layout = new XLayout(DEFAULTS, vi.fn());
+  const root = document.documentElement;
+  const flags = ['data-ft-x-layout', 'data-ft-x-sidebar-collapsed', 'data-ft-x-right-hidden', 'data-ft-x-hide-icons'];
+  for (const name of flags) root.removeAttribute(name);
+  root.style.cssText = '--host: 1';
+  await Promise.resolve();
+  for (const name of flags) expect(root.hasAttribute(name)).toBe(true);
+  expect(root.style.getPropertyValue('--ft-x-image-width')).toBe('367px');
+  expect(root.style.getPropertyValue('--ft-x-video-width')).toBe('405px');
+  expect(root.style.getPropertyValue('--ft-x-gallery-height')).toBe('381px');
+  expect(root.style.getPropertyValue('--host')).toBe('1');
+  root.style.removeProperty('--host');
+  layout.update({ xCollapseSidebar: false, xHideFloatingIcons: false, xHideRightSidebar: false, xHideAds: false });
+  await Promise.resolve();
+  for (const name of flags.slice(1)) expect(root.hasAttribute(name)).toBe(false);
+  layout.destroy(); layout = undefined;
+  await Promise.resolve();
+  expect(root.hasAttribute('data-ft-x-layout')).toBe(false);
+  expect(root.style.getPropertyValue('--ft-x-image-width')).toBe('');
+  expect(GM_setValue).not.toHaveBeenCalled();
+});
+
+it('restores saved image width on each X Web remount before deferred controls, including lazy sources', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('location', { hostname: 'x.com', pathname: '/home' });
+  vi.stubGlobal('GM_getValue', (key: string, fallback: unknown) => key === 'ft:x-image-width:v1' ? 367 : fallback);
+  try {
+    layout = new XLayout(DEFAULTS, vi.fn());
+    const mount = async (lazy: boolean): Promise<HTMLElement> => {
+      const url = 'https://pbs.twimg.com/media/example';
+      document.body.innerHTML = `<main class="max-w-(--x-main-column-width)"><div>
+        <article><div style="aspect-ratio: 2/1"><a><img src="${lazy ? '' : url}"></a></div></article>
+      </div></main>`;
+      await Promise.resolve();
+      if (lazy) { document.images[0]!.src = url; await Promise.resolve(); }
+      const frame = document.querySelector<HTMLElement>('article > div')!;
+      expect(frame.hasAttribute('data-ft-image-resizable')).toBe(true);
+      expect(document.documentElement.style.getPropertyValue('--ft-x-image-width')).toBe('367px');
+      expect(frame.querySelector('[data-edge]')).toBeNull();
+      return frame;
+    };
+    window.dispatchEvent(new Event('scroll'));
+    const previous = await mount(false);
+    const current = await mount(true);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(previous.hasAttribute('data-ft-image-resizable')).toBe(false);
+    expect(current.querySelectorAll('[data-edge]')).toHaveLength(4);
+    const pending = await mount(false);
+    layout.destroy(); layout = undefined;
+    expect(pending.hasAttribute('data-ft-image-resizable')).toBe(false);
+  } finally { vi.useRealTimers(); }
+});
+
 it('reconciles return navigation immediately ahead of the deferred media scan', async () => {
   vi.useFakeTimers();
   const route = { hostname: 'x.com', pathname: '/home' }; vi.stubGlobal('location', route);

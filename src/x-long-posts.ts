@@ -55,7 +55,73 @@ interface ExpandedPost {
 // expose the remaining source to the translator only after explicit expansion.
 export class XLongPosts {
   private posts = new Map<HTMLElement, ExpandedPost>();
+  private previews = new Map<HTMLElement, {
+    identity: string; preview: HTMLElement; button?: HTMLButtonElement; source?: HTMLElement;
+  }>();
   constructor(private readonly onExpand?: (remainder: HTMLElement) => void) {}
+  // New X removes its only expansion control. Keep the original preview and
+  // leave the expanded React subtree (including translated paragraphs) intact.
+  rememberPreview(target: Element): void {
+    const source = target.closest<HTMLElement>(X_WEB_TEXT);
+    const article = source?.closest<HTMLElement>(X_POST);
+    if (!article || !source || source.hasAttribute('data-ft-long-source')) return;
+    this.forgetPreview(article);
+    const preview = sourceSnapshot(source);
+    preview.dataset.testid = 'tweetText';
+    preview.lang = source.lang;
+    preview.dir = 'auto';
+    const wrapper = document.createElement('div');
+    wrapper.dataset.ftLongPost = '';
+    wrapper.append(preview);
+    this.previews.set(article, { identity: contentIdentity(source), preview: wrapper });
+  }
+  private forgetPreview(article: HTMLElement): void {
+    const item = this.previews.get(article);
+    item?.source?.removeAttribute('data-ft-collapsed-body');
+    item?.preview.remove();
+    item?.button?.remove();
+    this.previews.delete(article);
+  }
+  private reconcilePreviews(): void {
+    for (const [article, item] of this.previews) {
+      const source = article.querySelector<HTMLElement>(X_WEB_TEXT);
+      if (!article.isConnected || !source || contentIdentity(source) !== item.identity || source.closest(X_POST) !== article) {
+        this.forgetPreview(article);
+        continue;
+      }
+      if (nativeMoreButton(source)) {
+        if (item.button) this.forgetPreview(article);
+        continue;
+      }
+      if (item.button?.isConnected && source === item.source) continue;
+      item.source?.removeAttribute('data-ft-collapsed-body');
+      item.source = source;
+      const button = item.button ?? document.createElement('button');
+      item.button = button;
+      button.type = 'button';
+      button.dataset.ftOwned = 'long-post-toggle';
+      button.setAttribute('aria-expanded', 'true');
+      button.textContent = 'Show less';
+      item.preview.remove();
+      const sibling = source.nextElementSibling;
+      const anchor = sibling?.matches('[data-ft-owned="translation"]') ? sibling : source;
+      anchor.after(button);
+      button.onclick = event => {
+        event.preventDefault(); event.stopPropagation();
+        const collapsed = source.toggleAttribute('data-ft-collapsed-body');
+        button.setAttribute('aria-expanded', String(!collapsed));
+        button.textContent = collapsed ? 'Show more' : 'Show less';
+        if (collapsed) {
+          button.before(item.preview);
+          this.onExpand?.(item.preview);
+          if (button.getBoundingClientRect().top < 0) button.scrollIntoView({ block: 'center' });
+        } else {
+          item.preview.remove();
+          this.onExpand?.(source);
+        }
+      };
+    }
+  }
   prepare(source: HTMLElement): HTMLElement {
     if (!source.matches(X_TEXT) || source.closest('[data-ft-long-post]')) return source;
     const existing = this.posts.get(source);
@@ -100,6 +166,7 @@ export class XLongPosts {
     return body;
   }
   reconcile(): void {
+    this.reconcilePreviews();
     for (const post of this.posts.values()) {
       if (post.source.isConnected !== post.wrapper.isConnected || post.source.parentElement !== post.wrapper.parentElement) this.remove(post);
     }
@@ -110,5 +177,8 @@ export class XLongPosts {
     post.source.removeAttribute('data-ft-long-source'); post.more.removeAttribute('data-ft-long-more');
     post.wrapper.remove(); this.posts.delete(post.source);
   }
-  destroy(): void { for (const post of this.posts.values()) this.remove(post); }
+  destroy(): void {
+    for (const article of this.previews.keys()) this.forgetPreview(article);
+    for (const post of this.posts.values()) this.remove(post);
+  }
 }

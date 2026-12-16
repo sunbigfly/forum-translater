@@ -807,6 +807,65 @@ it.each([
   expect(translate.mock.calls[1]?.[2]).toBe('interactive');
 });
 
+it('interleaves X paragraphs separated by full-width spaces while retaining single line breaks', async () => {
+  const paragraphs = ['風見鶏の話です。', '風によって\n向きが変わります。', '軸は変わりません。'];
+  document.body.innerHTML = '<div data-navigation-stop><article><div dir="auto" class="whitespace-pre-wrap" lang="ja"><span></span></div></article></div>';
+  const source = document.querySelector<HTMLElement>('article div')!;
+  source.querySelector('span')!.textContent = paragraphs[0] + '\n\u3000\n' + paragraphs[1] + '\n\u00a0\n\n' + paragraphs[2];
+  vi.spyOn(service, 'section').mockResolvedValue('译文');
+  runtime = new RedditRuntime({ ...service.settings, vocabulary: false, translationOnly: false }, service);
+  Observer.instances[0]?.emit(source);
+  await settle();
+  expect(source.querySelectorAll('[data-ft-owned="translation"]:not([hidden])')).toHaveLength(3);
+  expect(source.textContent?.replace(/\n[\u3000\u00a0]\n+/g, '')).toBe(paragraphs.map(p => p + '译文').join(''));
+});
+
+it('translates missing-lang X previews, expanded paragraphs and quotes without translating controls or Chinese', async () => {
+  document.body.innerHTML = `<div data-navigation-stop><article>
+    <a id="a-time" href="/a/status/100">Now</a><div>Translated from Japanese <button>Show original</button></div>
+    <div dir="auto" class="whitespace-pre-wrap"><span id="a-text">First paragraph.\n\nSecond paragraph.</span><button lang="en" type="button">Show more</button></div>
+    <div dir="auto" class="whitespace-pre-wrap">Unrelated label</div>
+    <article><a id="b-time" href="/b/status/200">Today</a><div dir="auto" class="whitespace-pre-wrap"><span id="b-text">Quoted paragraph.</span></div></article>
+    <article><div dir="auto" class="whitespace-pre-wrap"><span id="c-text">这段已经是中文了。</span></div></article>
+  </article></div>`;
+  const translate = vi.spyOn(service, 'section').mockResolvedValue('译文');
+  runtime = new RedditRuntime({ ...service.settings, vocabulary: false }, service);
+  for (const node of Observer.instances[0]?.targets ?? []) Observer.instances[0]?.emit(node);
+  await settle();
+  expect(translate.mock.calls.map(call => call[0]).sort()).toEqual(['First paragraph.', 'Quoted paragraph.', 'Second paragraph.']);
+  const text = document.querySelector('#a-text')!;
+  const more = document.querySelector<HTMLButtonElement>('button[lang]')!;
+  more.click();
+  text.parentElement?.classList.add('letterforms-chirp', 'text-body');
+  text.removeAttribute('id');
+  text.textContent = 'First paragraph.\n\nSecond paragraph.\n\nExpanded paragraph.';
+  more.remove();
+  await vi.waitFor(() => expect(translate.mock.calls.some(call => call[0] === 'Expanded paragraph.' && call[2] === 'interactive')).toBe(true));
+  await settle();
+  const source = text.parentElement!;
+  expect(source.querySelectorAll('[data-ft-owned="translation"]:not([hidden])')).toHaveLength(3);
+  expect(source.textContent?.replace(/\s+/g, '')).toBe('Firstparagraph.译文Secondparagraph.译文Expandedparagraph.译文');
+  const toggle = document.querySelector<HTMLButtonElement>('[data-ft-owned="long-post-toggle"]')!;
+  expect(toggle.textContent).toBe('Show less');
+  const part = source.querySelector('[data-ft-owned="translation"]');
+  for (let i = 0; i < 2; i++) {
+    toggle.click();
+    await settle();
+    expect(source.hasAttribute('data-ft-collapsed-body')).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    const preview = document.querySelector('[data-ft-long-post]')!;
+    expect(preview.textContent).toContain('Second paragraph.');
+    expect(preview.textContent).not.toContain('Expanded paragraph.');
+    toggle.click();
+    await settle();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(source.hasAttribute('data-ft-collapsed-body')).toBe(false);
+    expect(preview.isConnected).toBe(false);
+    expect(source.querySelector('[data-ft-owned="translation"]')).toBe(part);
+  }
+  expect(translate).toHaveBeenCalledTimes(4);
+});
+
 it.each([false, true])('keeps native X preview text intact when Show more updates the original Text node (nested control: %s)', async nested => {
   document.body.innerHTML = '<article data-testid="tweet"><a href="/user/status/123"><time>Now</time></a><div><div>Translated from Portuguese <button>Show original</button></div><div data-testid="tweetText" lang="en"><span></span></div></div></article>';
   const source = document.querySelector<HTMLElement>('[data-testid="tweetText"]');

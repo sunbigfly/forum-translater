@@ -7,11 +7,11 @@ export type AiProtocol = 'auto' | 'responses' | 'messages';
 export interface AiProfile { baseUrl: string; apiKey: string; model: string; prompt: string; requestsPerMinute: number; tokensPerMinute: number; protocol?: AiProtocol; reasoningEffort?: 'none' | 'low'; fastMode?: boolean }
 export interface Settings {
   fonts: FontSettings;
-  xCollapseSidebar: boolean; xHideFloatingIcons: boolean; xHideRightSidebar: boolean; xHideAds: boolean;
+  xCollapseSidebar: boolean; xHideFloatingIcons: boolean; xHideRightSidebar: boolean; xHideAds: boolean; xTranslateUI: boolean;
   translationOnly: boolean; enabled: boolean; title: boolean; body: boolean; comment: boolean; vocabulary: boolean;
   before: number; after: number; provider: 'google' | 'microsoft' | 'ai'; ai: AiProfile; translationTheme: TranslationTheme;
 }
-export const DEFAULTS: Settings = { fonts: DEFAULT_FONTS, xHideAds: true, xCollapseSidebar: true, xHideFloatingIcons: true, xHideRightSidebar: true, translationTheme: 'quote', translationOnly: false, enabled: true, title: true, body: true, comment: true, vocabulary: true, before: 600, after: 1200, provider: 'google', ai: { baseUrl: '', apiKey: '', model: '', prompt: '', requestsPerMinute: 0, tokensPerMinute: 0, protocol: 'auto', reasoningEffort: DEFAULT_REASONING_EFFORT, fastMode: false } };
+export const DEFAULTS: Settings = { fonts: DEFAULT_FONTS, xHideAds: true, xTranslateUI: true, xCollapseSidebar: true, xHideFloatingIcons: true, xHideRightSidebar: true, translationTheme: 'quote', translationOnly: false, enabled: true, title: true, body: true, comment: true, vocabulary: true, before: 600, after: 1200, provider: 'google', ai: { baseUrl: '', apiKey: '', model: '', prompt: '', requestsPerMinute: 0, tokensPerMinute: 0, protocol: 'auto', reasoningEffort: DEFAULT_REASONING_EFFORT, fastMode: false } };
 export function normalizeSettings(raw: Partial<Settings>): Settings {
   const value = { ...DEFAULTS, fonts: normalizeFonts(raw.fonts), ai: { ...DEFAULTS.ai } };
   value.ai.protocol = raw.ai?.protocol === 'responses' || raw.ai?.protocol === 'messages' ? raw.ai.protocol : 'auto';
@@ -22,7 +22,7 @@ export function normalizeSettings(raw: Partial<Settings>): Settings {
     const number = raw.ai?.[key];
     if (typeof number === 'number' && Number.isFinite(number)) value.ai[key] = Math.max(0, Math.min(1000000, Math.round(number)));
   }
-  for (const key of ['enabled', 'title', 'body', 'comment', 'translationOnly', 'vocabulary', 'xCollapseSidebar', 'xHideFloatingIcons', 'xHideRightSidebar', 'xHideAds'] as const) if (typeof raw[key] === 'boolean') value[key] = raw[key];
+  for (const key of ['enabled', 'title', 'body', 'comment', 'translationOnly', 'vocabulary', 'xCollapseSidebar', 'xHideFloatingIcons', 'xHideRightSidebar', 'xHideAds', 'xTranslateUI'] as const) if (typeof raw[key] === 'boolean') value[key] = raw[key];
   for (const key of ['before', 'after'] as const) {
     const number = raw[key];
     if (typeof number === 'number' && Number.isFinite(number)) value[key] = Math.min(5000, Math.max(0, Math.round(number)));

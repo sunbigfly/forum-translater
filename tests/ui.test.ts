@@ -9,6 +9,23 @@ beforeEach(() => {
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: function (this: HTMLDialogElement) { this.open = false; } }); vi.stubGlobal('GM_registerMenuCommand', vi.fn(() => 1)); vi.stubGlobal('GM_unregisterMenuCommand', vi.fn()); });
 afterEach(() => { destroy?.(); destroy = undefined; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); });
 describe('standalone translation controls', () => {
+  it('reattaches the settings dialog when the page removes its host after menu registration', () => {
+    destroy = mountControls(() => ({ ...DEFAULTS }), vi.fn(), vi.fn());
+    const host = document.querySelector<HTMLElement>('[data-ft-owned="controls"]');
+    const dialog = host?.shadowRoot?.querySelector('dialog');
+    const open = vi.mocked(GM_registerMenuCommand).mock.calls[0]?.[1];
+    if (!host || !dialog || !open) throw new Error('Missing menu or dialog');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      host.remove();
+      open();
+      expect(dialog.isConnected).toBe(true);
+      expect(host.hidden).toBe(false);
+      expect(dialog.open).toBe(true);
+      expect(document.querySelectorAll('[data-ft-owned="controls"]')).toHaveLength(1);
+    }
+    dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+    expect(dialog.open).toBe(false);
+  });
   it('saves independent categories, preload and provider without an image API configuration', () => {
     const save = vi.fn(); destroy = mountControls(() => ({ ...DEFAULTS }), save, vi.fn());
     const shadow = document.querySelector('[data-ft-owned="controls"]')?.shadowRoot;

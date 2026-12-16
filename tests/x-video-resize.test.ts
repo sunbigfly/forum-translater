@@ -23,6 +23,91 @@ it.each(['x', 'reddit'] as const)('ignores mobile resize gestures and retains th
   expect(save).toHaveBeenCalledWith(`ft:${site}-video-width:v1`, 410);
   resize.destroy();
 });
+it('sizes X Web outer frames without including the author, timestamp or nested playback controls', () => {
+  vi.stubGlobal('GM_getValue', (_key: string, fallback: unknown) => fallback);
+  document.body.innerHTML = `<main class="max-w-(--x-main-column-width)"><div data-navigation-stop><article>
+    <div><a>Author</a><div id="photo" style="aspect-ratio:1/1;max-width:300px"><a><img src="https://pbs.twimg.com/media/photo"></a></div><a>Today</a></div>
+    <div id="film" style="aspect-ratio:9/16;max-width:287px"><div role="group" style="aspect-ratio:9/16"><video></video></div></div>
+    <div><a id="card" class="overflow-hidden"><div style="aspect-ratio:2/1"><img src="https://pbs.twimg.com/media/card"></div></a><span>Caption</span></div>
+    <div id="gallery"><div style="padding-bottom:calc(68% - 1px)"><div class="group/slides">
+      <div style="aspect-ratio:1/1"><img src="https://pbs.twimg.com/media/one"></div>
+      <div style="aspect-ratio:1/1"><img src="https://pbs.twimg.com/media/two"></div>
+    </div></div></div>
+  </article></div></main>`;
+  const videos = new XVideoResize(); const images = new XVideoResize('image');
+  for (let pass = 0; pass < 2; pass++) { videos.reconcile(); images.reconcile(); }
+  expect([...document.querySelectorAll('[data-ft-owned="video-resize"]')].map(node => node.parentElement?.id)).toEqual(['photo', 'film', 'card', 'gallery']);
+  expect(document.querySelectorAll('[data-edge]')).toHaveLength(16);
+  videos.destroy(); images.destroy();
+});
+
+it('keeps a video poster and the mounted detail player on video width throughout playback', () => {
+  const store = new Map([['ft:x-video-width:v1', 285], ['ft:x-image-width:v1', 367]]);
+  vi.stubGlobal('GM_getValue', (key: string, fallback: unknown) => store.get(key) ?? fallback);
+  vi.stubGlobal('GM_setValue', (key: string, value: number) => store.set(key, value));
+  document.body.innerHTML = `<main class="max-w-(--x-main-column-width)"><article>
+    <div id="poster" style="aspect-ratio:16/9"><img data-testid="card_img" src="https://pbs.twimg.com/amplify_video_thumb/123/img/poster.jpg"></div>
+    <div id="picture" style="aspect-ratio:1/1"><img src="https://pbs.twimg.com/media/picture"></div>
+  </article></main>`;
+  const videos = new XVideoResize(); const images = new XVideoResize('image');
+  const poster = document.querySelector('#poster')!;
+  videos.reconcile(); images.reconcile();
+  expect(poster.hasAttribute('data-ft-video-resizable')).toBe(true);
+  expect(poster.hasAttribute('data-ft-image-resizable')).toBe(false);
+  poster.querySelector('img')?.replaceWith(document.createElement('video'));
+  videos.reconcile(); images.reconcile();
+  expect(poster.querySelectorAll('[data-edge]')).toHaveLength(4);
+  videos.saveWidth(530);
+  expect(images.savedWidth).toBe(367);
+  images.saveWidth(410);
+  expect(videos.savedWidth).toBe(530);
+  expect(store.get('ft:x-image-width:v1')).toBe(410);
+  expect(store.get('ft:x-video-width:v1')).toBe(530);
+  videos.destroy(); images.destroy();
+});
+
+it('uses original ratios and remembers a shared gallery height separately from single media', () => {
+  const store = new Map<string, unknown>();
+  vi.stubGlobal('GM_getValue', (key: string, fallback: unknown) => store.get(key) ?? fallback);
+  vi.stubGlobal('GM_setValue', (key: string, value: unknown) => store.set(key, value));
+  document.body.innerHTML = `<main class="max-w-(--x-main-column-width)"><div data-navigation-stop><article>
+    <div><div style="padding-bottom:68%"><div><div class="group/slides">
+      <div class="overflow-x-auto">
+        <div class="snap-center" style="aspect-ratio:1/1"><a><img width="1200" height="900" src="https://pbs.twimg.com/media/one"></a></div>
+        <div class="snap-center"><div role="group" style="aspect-ratio:16/9"><video></video></div></div>
+        <div class="snap-center"><a><img src="https://pbs.twimg.com/media/two"></a></div>
+      </div><button>Next media</button>
+    </div></div></div></div>
+  </article></div></main>`;
+  const videos = new XVideoResize(); const images = new XVideoResize('image');
+  for (let pass = 0; pass < 2; pass++) { videos.reconcile(); images.reconcile(); }
+  const row = document.querySelector('.overflow-x-auto')!;
+  expect(row.closest('[data-ft-image-resizable],[data-ft-video-resizable]')).toBeNull();
+  expect(row.querySelectorAll(':scope > [data-ft-image-resizable]')).toHaveLength(2);
+  const tile = row.querySelector<HTMLElement>(':scope > [data-ft-video-resizable]')!;
+  expect(Number(tile.style.getPropertyValue('--ft-ratio'))).toBeCloseTo(16 / 9);
+  expect(Number((row.firstElementChild as HTMLElement).style.getPropertyValue('--ft-ratio'))).toBeCloseTo(4 / 3);
+  expect(row.querySelectorAll('[data-edge]')).toHaveLength(12);
+  const reused = row.firstElementChild as HTMLElement;
+  reused.innerHTML = '<div role="group" style="aspect-ratio:3/2"><video></video></div>';
+  videos.reconcile(); images.reconcile();
+  expect(Number(reused.style.getPropertyValue('--ft-ratio'))).toBe(1.5);
+  expect(reused.querySelectorAll('[data-edge]')).toHaveLength(4);
+  const video = tile.querySelector('video')!;
+  Object.defineProperties(video, { videoWidth: { value: 720 }, videoHeight: { value: 1280 } });
+  video.dispatchEvent(new Event('loadedmetadata'));
+  expect(Number(tile.style.getPropertyValue('--ft-ratio'))).toBeCloseTo(720 / 1280);
+  tile.getBoundingClientRect = () => ({ width: 135, height: 240 } as DOMRect);
+  tile.querySelector('[data-edge="bottom"]')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+  expect([...store]).toEqual([['ft:x-gallery-height:v1', 260]]);
+  images.destroy(); videos.destroy();
+  expect(tile.style.getPropertyValue('--ft-ratio')).toBe('');
+  const restored = new XVideoResize('image');
+  expect(document.documentElement.style.getPropertyValue('--ft-x-gallery-height')).toBe('260px');
+  restored.destroy();
+  expect(row.nextElementSibling?.textContent).toBe('Next media');
+});
+
 it('fits the outer frame to capped portrait content without replacing the saved width', () => {
   vi.stubGlobal('GM_getValue', (_key: string, fallback: unknown) => fallback);
   const save = vi.fn(); vi.stubGlobal('GM_setValue', save);

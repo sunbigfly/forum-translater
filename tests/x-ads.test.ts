@@ -10,6 +10,27 @@ it('recognizes a header ad label but not ordinary text or video tracking', () =>
   const namedAd = document.querySelector('article'); if (!namedAd) throw new Error('Missing post');
   expect(isXAd(namedAd)).toBe(false);
 });
+it('checks the actual X Web ad marker or attachment and collapses only its navigation row', () => {
+  const row = (content: string): string => `<li><div data-navigation-stop aria-labelledby="p-promoted p-time"><article>${content}</article></div></li>`;
+  const card = (content: string): string => `<div id="p-attachments">${content}</div>`;
+  const paid = '<a href="https://example.com/?twclid=123">Details</a>';
+  document.body.innerHTML = `<main class="max-w-(--x-main-column-width)"><ul>${[
+    '<a id="a-promoted">Ad</a>', card('<div>Ad from example.com</div>'), card(paid),
+    '<div lang="en" dir="auto" class="whitespace-pre-wrap">Ad from example.com</div>',
+    '<article><a id="b-promoted">Ad</a></article>',
+    '<a id="p-time" href="/a/status/1">Yesterday</a>' + card(paid),
+    card('<a href="https://example.com/?tag=twclid=1">Details</a>'),
+    card('<span>来自 example.com</span>'),
+  ].map(row).join('')}</ul></main>`;
+  const ads = new XAds(); ads.reconcile(true);
+  const rows = [...document.querySelectorAll('[data-navigation-stop]')];
+  expect(rows.map(item => item.hasAttribute('data-ft-x-ad'))).toEqual([true, true, true, false, false, false, false, false]);
+  rows[0]?.replaceChildren(document.createElement('article')); ads.reconcile(true);
+  expect(document.querySelectorAll('[data-ft-x-ad]')).toHaveLength(2);
+  ads.reconcile(false);
+  expect(document.querySelector('[data-ft-x-ad]')).toBeNull();
+});
+
 it('hides only the ad cell and restores it when the virtualized cell is reused or disabled', () => {
   document.body.innerHTML = `<div data-testid="primaryColumn"><div data-testid="cellInnerDiv">${post('广告', 'Paid')}</div><div data-testid="cellInnerDiv">${post('', 'Normal')}</div></div>`;
   const ads = new XAds(); ads.reconcile(true);

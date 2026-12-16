@@ -17,6 +17,18 @@ it('separates X Web post and quote identities without picking up actions or embe
     .toEqual([['x:status:11', 'Main link'], ['x:status:22', 'Quote']]);
 });
 
+it('recognizes the translated X detail body without lang or span ID and skips the reply editor', () => {
+  const root = document.createElement('main');
+  root.innerHTML = `<div data-navigation-stop><article>
+    <div dir="auto" class="text-lead whitespace-pre-wrap letterforms-chirp"><span>Full translated post</span></div>
+    <a href="/user/status/333" aria-current="page">Now</a>
+    <div class="whitespace-pre-wrap letterforms-chirp text-headline2">Post your reply</div>
+    <div contenteditable="true"><div dir="auto" class="text-body whitespace-pre-wrap letterforms-chirp">Draft</div></div>
+  </article></div>`;
+  expect(discover(root).map(({ element }) => [contentIdentity(element), element.textContent]))
+    .toEqual([['x:status:333', 'Full translated post']]);
+});
+
 describe('Reddit content owners', () => {
   it('excludes injected translations from link labels in source snapshots', () => {
     const source = document.createElement('div'); source.innerHTML = '<a href="https://example.com">example.com</a>';

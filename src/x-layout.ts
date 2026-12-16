@@ -3,6 +3,7 @@ import { XPostViewport } from './x-post-viewport';
 import { isXPostPath, XPostModal } from './x-post-modal';
 import { isXSite, type Settings } from './settings';
 import { XAds } from './x-ads';
+import { compactChinesePosts } from './x-chinese-spacing';
 import { XVideoResize } from './x-video-resize';
 import { isOwnedMutation } from './dom-mutations';
 import { ScrollIdleQueue } from './scroll-idle-queue';
@@ -14,10 +15,12 @@ const primaryColumn = X_COLUMN;
 const isAvailable = (node: Element): boolean => !node.closest('[hidden],[inert],[aria-hidden="true"]');
 
 export class XLayout {
+  private restoreSpacing?: () => void;
   private viewport: XPostViewport | undefined;
   private posts = new XPostModal();
   private postPath = location.pathname;
   private observer: MutationObserver | undefined;
+  private rootObserver: MutationObserver | undefined;
   private work: ScrollIdleQueue | undefined;
   private hidden = new Set<HTMLElement>();
   private ads = new XAds();
@@ -30,10 +33,20 @@ export class XLayout {
   private images: XVideoResize | undefined;
   constructor(private settings: LayoutSettings, private readonly save: (collapsed: boolean) => void) {
     if (!isXSite()) return;
+    this.restoreSpacing = compactChinesePosts();
     this.work = new ScrollIdleQueue();
     this.viewport = new XPostViewport();
     this.videos = new XVideoResize();
     this.images = new XVideoResize('image');
+    // X hydration can strip custom attributes and inline CSS variables from html.
+    this.rootObserver = new MutationObserver(() => {
+      this.applyLayoutFlags();
+      this.images?.restoreWidth();
+      this.videos?.restoreWidth();
+    });
+    this.rootObserver.observe(document.documentElement, {
+      attributeFilter: ['style', 'data-ft-x-layout', 'data-ft-x-thread', 'data-ft-x-sidebar-collapsed', 'data-ft-x-right-hidden', 'data-ft-x-hide-icons'],
+    });
     const toggle = document.createElement('button'); toggle.type = 'button'; toggle.dataset.ftOwned = 'x-sidebar-toggle';
     const svg = (path: string, viewBox: string): SVGSVGElement => {
       const node = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); node.setAttribute('viewBox', viewBox); node.setAttribute('aria-hidden', 'true');
@@ -48,6 +61,8 @@ export class XLayout {
     this.toggle = toggle;
     this.observer = new MutationObserver(records => {
       if (records.every(isOwnedMutation)) return;
+      this.videos?.prepareMedia(records);
+      this.images?.prepareMedia(records);
       if (this.postPath !== location.pathname) this.onRoute();
       // Host hydration and player updates must not trigger full-feed scans mid-swipe.
       this.work?.render('posts', () => { this.posts.reconcile(); this.viewport?.reconcile(); }, 150);
@@ -56,19 +71,28 @@ export class XLayout {
       this.work?.render('navigation', () => this.scanNavigation(), 150);
       this.work?.render('ads', () => this.ads.reconcile(this.settings.xHideAds), 150);
     });
-    this.observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'data-testid'] });
+    this.observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'data-testid', 'src'] });
     window.addEventListener('keydown', this.exitPost, true);
     window.addEventListener('popstate', this.onRoute);
     this.update(settings);
   }
+  mediaSize(kind: 'image' | 'video'): XVideoResize | undefined {
+    return kind === 'video' ? this.videos : this.images;
+  }
   update(settings: LayoutSettings): void {
     this.settings = settings; if (!this.toggle) return;
-    document.documentElement.toggleAttribute('data-ft-x-sidebar-collapsed', settings.xCollapseSidebar);
-    document.documentElement.toggleAttribute('data-ft-x-right-hidden', settings.xHideRightSidebar);
-    document.documentElement.toggleAttribute('data-ft-x-hide-icons', settings.xHideFloatingIcons);
+    this.applyLayoutFlags();
     this.toggle.title = settings.xCollapseSidebar ? '展开 X 侧栏' : '收起 X 侧栏';
     this.toggle.setAttribute('aria-label', this.toggle.title); this.toggle.setAttribute('aria-expanded', String(!settings.xCollapseSidebar));
     this.scan();
+  }
+  private applyLayoutFlags(): void {
+    const root = document.documentElement;
+    root.toggleAttribute('data-ft-x-layout', true);
+    root.toggleAttribute('data-ft-x-thread', isXPostPath(this.postPath));
+    root.toggleAttribute('data-ft-x-sidebar-collapsed', this.settings.xCollapseSidebar);
+    root.toggleAttribute('data-ft-x-right-hidden', this.settings.xHideRightSidebar);
+    root.toggleAttribute('data-ft-x-hide-icons', this.settings.xHideFloatingIcons);
   }
   private scan(): void {
     this.posts.reconcile();
@@ -87,7 +111,7 @@ export class XLayout {
       if (this.brand.parentElement !== rail || this.brand.nextElementSibling !== nav) rail.insertBefore(this.brand, nav);
       // Hide only the logo link, never its heading/container: host variants can
       // put the navigation and our control inside that same container.
-      const logo = [...document.querySelectorAll<HTMLElement>('div:has(+ [data-rail-overflow]) > a[aria-label="X"],header[role="banner"] h1 a[href="/home"],header[role="banner"] a[aria-label="X"][href="/home"]')]
+      const logo = [...document.querySelectorAll<HTMLElement>(':is(div,h1):has(+ [data-rail-overflow]) > a[aria-label="X"],header[role="banner"] h1 a[href="/home"],header[role="banner"] a[aria-label="X"][href="/home"]')]
         .find(node => !node.closest('nav,[data-ft-owned]') && !node.contains(nav) && !node.contains(this.toggle ?? null));
       if (this.logo !== logo) {
         this.logo?.removeAttribute('data-ft-x-native-logo'); this.logo = logo ?? undefined;
@@ -122,6 +146,7 @@ export class XLayout {
   private restoreIcons(): void { for (const node of this.hidden) node.removeAttribute('data-ft-x-hidden-icon'); this.hidden.clear(); }
   private onRoute = (): void => {
     this.postPath = location.pathname;
+    this.applyLayoutFlags();
     this.posts.reconcileSurface();
     this.viewport?.reconcile();
   };
@@ -155,6 +180,10 @@ export class XLayout {
     event.preventDefault(); event.stopImmediatePropagation(); this.viewport?.restore(); back.click();
   };
   destroy(): void {
+    this.restoreSpacing?.();
+    this.rootObserver?.disconnect();
+    document.documentElement.removeAttribute('data-ft-x-layout');
+    document.documentElement.removeAttribute('data-ft-x-thread');
     this.posts.destroy();
     this.viewport?.destroy();
     this.videos?.destroy();

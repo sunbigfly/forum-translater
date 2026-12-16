@@ -1,4 +1,4 @@
-import { X_POST } from './x-dom';
+import { X_POST, X_WEB_COLUMN } from './x-dom';
 import { redditContext } from './reddit-context';
 import { mountVocabulary } from './vocabulary-ui';
 import { xParagraphs } from './x-paragraphs';
@@ -79,7 +79,18 @@ export class RedditRuntime {
   private scrollingUp = false;
   private destroyed = false;
   private nativeExpansions = new Map<HTMLElement, number>();
-  private nativeLongSources = new WeakMap<HTMLElement, string>();
+  private nativePreviewNodes = new WeakSet<Node>();
+  private protectPreview(source: HTMLElement, more: HTMLElement | null): boolean {
+    // X may reuse the wrapper but replace the preview text on expansion.
+    // Only protect text that X can still update in place.
+    const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim() || node.parentElement?.closest(`button,${OWNED}`)) continue;
+      if (more) this.nativePreviewNodes.add(node);
+      return this.nativePreviewNodes.has(node);
+    }
+    return !!more;
+  }
   private nativeExpansionQueued = false;
   private route = location.href;
   private observedXRoute = this.route;
@@ -208,7 +219,9 @@ export class RedditRuntime {
       if (node.closest(OWNED)) return;
       const owner = node.closest(`${X_POST},shreddit-comment,.thing.comment,[data-testid="comment"],details`);
       if (!owner) continue;
-      if (event.type === 'click' && node.closest(X_NATIVE_MORE) && owner instanceof HTMLElement && owner.matches(X_POST)) {
+      if (event.type === 'click' && owner instanceof HTMLElement && owner.matches(X_POST)) {
+        if (!node.closest(X_NATIVE_MORE)) return;
+        this.longPosts.rememberPreview(node);
         const expires = Date.now() + 3000;
         this.nativeExpansions.set(owner, expires);
         setTimeout(() => { if (this.nativeExpansions.get(owner) === expires) this.nativeExpansions.delete(owner); }, 3000);
@@ -354,7 +367,9 @@ export class RedditRuntime {
       }
       // Native Post navigation retains the background. Mutation roots already
       // identify new/changed content; route-only returns need no full rescan.
-      if (!nativePostNavigation) { this.roots.clear(); this.roots.add(document); }
+      // On X Web the URL changes before the previous timeline unmounts.
+      // Process incoming rows from mutation roots instead of rescanning the old feed.
+      if (!nativePostNavigation && !(x && document.querySelector(X_WEB_COLUMN))) { this.roots.clear(); this.roots.add(document); }
     }
     for (const entry of this.entries.values()) {
       if (entry.element.isConnected) { this.detached.delete(entry); continue; }
@@ -486,8 +501,8 @@ export class RedditRuntime {
     if (manual) entry.interactive = true;
     const origins = new Map<Node, HTMLElement>();
     const more = nativeMoreButton(entry.element);
-    if (more) this.nativeLongSources.set(entry.element, entry.identity);
     const x = xParagraphs(entry.element);
+    const protectPreview = (more || x) && this.protectPreview(entry.element, more);
     const snapshot = x?.snapshot ?? sourceSnapshot(entry.element, origins);
     const plans = translationSectionPlans(snapshot);
     // Reuse completed paragraphs across feed/detail navigation, even after a reload.
@@ -566,7 +581,7 @@ export class RedditRuntime {
     const placements = locatePlacements(snapshot, origins, x?.ranges);
     // X can expand the first Text node in place. Splitting it for inline translations
     // would leave the remaining preview text behind when X writes the full body.
-    const inline = this.nativeLongSources.get(entry.element) !== entry.identity
+    const inline = !protectPreview
       && plans.length > 1 && placements.every(item => (item.anchor || item.range) && item.node instanceof Element);
     if (inline) {
       box.hidden = true;
@@ -584,6 +599,7 @@ export class RedditRuntime {
       if (element.tagName !== entry.element.tagName || box.classList.contains('ft-translation-only') !== this.translationOnly) return false;
       const previous = entry.element;
       const nextMore = nativeMoreButton(element);
+      if (nextMore) this.protectPreview(element, nextMore);
       if (inline && nextMore) return false;
       entry.originals.restore();
       // Recompute attachment points from the new host source. The translated DOM
@@ -614,7 +630,6 @@ export class RedditRuntime {
       if (previous !== element) {
         this.nearObserver.unobserve(previous); this.visibleObserver.unobserve(previous); this.entries.delete(previous);
         this.nearObserver.observe(element); this.visibleObserver.observe(element); this.entries.set(element, entry);
-        if (this.nativeLongSources.get(previous) === entry.identity || nextMore) this.nativeLongSources.set(element, entry.identity);
       }
       entry.element = element; entry.sourceSignature = entry.signature; this.detached.delete(entry);
       entry.learning?.move(learningAnchor(element, box), element);

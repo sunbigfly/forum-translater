@@ -1,4 +1,4 @@
-import { postHref, X_BACK, X_COLUMN, X_POST } from './x-dom';
+import { postHref, X_BACK, X_COLUMN, X_COLUMN_BACK, X_POST, X_WEB_COLUMN } from './x-dom';
 import { activeXPostColumn, isXPostBackground, isXPostPath } from './x-post-modal';
 
 interface AnchorTarget { route: string; width: number; anchor: string }
@@ -12,6 +12,8 @@ function postId(article: HTMLElement): string | undefined {
   return /\/status\/(\d+)/.exec(postHref(article))?.[1];
 }
 function scrollContainer(article: HTMLElement): HTMLElement | null {
+  // X Web scrolls the document. Avoid measuring every ancestor during click capture.
+  if (article.closest(X_WEB_COLUMN) && !article.closest('[role="dialog"],[data-ft-x-native-post]')) return null;
   for (let parent = article.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
     if (parent.hasAttribute('data-ft-x-native-post')) return parent;
     if (parent.scrollHeight > parent.clientHeight && /^(?:auto|scroll|overlay)$/.test(getComputedStyle(parent).overflowY)) return parent;
@@ -34,6 +36,7 @@ export class XPostViewport {
   private focusTimer: ReturnType<typeof setTimeout> | undefined;
   private currentRoute = route();
   private returningRoute: string | undefined;
+  private rowOffsets = new Map<HTMLElement, number>();
   constructor() {
     document.addEventListener('click', this.capture, true);
     window.addEventListener('wheel', this.cancel, { capture: true, passive: true });
@@ -85,6 +88,12 @@ export class XPostViewport {
       kind: 'open', target: { route: currentRoute, width: innerWidth, anchor: id },
       source: source?.route === previousRoute ? source : undefined,
     };
+    // New X marks the active detail link explicitly. Follow its insertion
+    // before paint instead of waiting for the legacy modal to settle.
+    if (document.querySelector(X_WEB_COLUMN)) {
+      this.trackAnchor(request);
+      return;
+    }
     const deadline = Date.now() + 5000;
     const focus = (settled = false): void => {
       this.focusTimer = undefined;
@@ -103,6 +112,11 @@ export class XPostViewport {
   private findOpenedPost(request: Extract<AnchorRequest, { kind: 'open' }>): HTMLElement | undefined {
     const column = activeXPostColumn();
     if (!column) return;
+    if (column.matches(X_WEB_COLUMN)) {
+      const link = column.querySelector(`article a[aria-current="page"][href$="/status/${request.target.anchor}"],article a[aria-current="page"][href*="/status/${request.target.anchor}?"]`);
+      const article = link?.closest<HTMLElement>('article');
+      return article && !article.closest(unavailable) ? article : undefined;
+    }
     return [...column.querySelectorAll<HTMLElement>(X_POST)].find(node =>
       postId(node) === request.target.anchor && !node.closest(unavailable) && !isXPostBackground(node)
       && (!request.source || node !== request.source.entry || column !== request.source.column));
@@ -123,15 +137,24 @@ export class XPostViewport {
     const pending: AnchorState = { request, positioned: false };
     this.pendingAnchor = pending;
     this.restoreObserver = new MutationObserver(records => {
-      if (pending.positioned && this.restoreFrame !== undefined) return;
       const column = pending.column;
+      if (column?.isConnected && column.matches(X_WEB_COLUMN) && pending.positioned) {
+        // X writes row transforms inside its own animation frame. Waiting one
+        // more frame would show the old corrections at the new positions.
+        if (request.kind === 'return' && records.some(record => record.attributeName === 'style'
+          && record.target instanceof Element && record.target.matches('li[data-index]') && column.contains(record.target))) {
+          this.alignAnchor();
+        } else if (records.some(record => record.attributeName !== 'style' && column.contains(record.target))) this.checkOnFrame();
+        return;
+      }
+      if (pending.positioned && this.restoreFrame !== undefined) return;
       if (!column?.isConnected || records.some(record => column.contains(record.target) || record.target.contains(column))) this.alignAnchor();
     });
     this.restoreObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-hidden', 'hidden', 'style', 'data-ft-x-native-post'] });
     window.addEventListener('scroll', this.onNativeScroll, { capture: true, passive: true });
     // Bound the wait for the source thread. Once found, protect its anchor
     // across later DOM batches until the user interacts or leaves the route.
-    this.timer = setTimeout(this.cancel, 2000);
+    this.timer = setTimeout(this.cancel, request.kind === 'open' ? 5000 : 2000);
     this.alignAnchor();
     this.checkOnFrame();
   }
@@ -147,6 +170,7 @@ export class XPostViewport {
     if (!this.correctOffset(pending) || pending.positioned) return;
     pending.positioned = true;
     clearTimeout(this.timer); this.timer = undefined;
+    if (pending.column?.matches(X_WEB_COLUMN)) { this.checkOnFrame(); return; }
     // Recheck this native DOM batch without waiting for a potentially throttled frame.
     queueMicrotask(() => {
       if (this.pendingAnchor === pending) this.alignAnchor();
@@ -170,17 +194,44 @@ export class XPostViewport {
   };
   private findReturningPost(snapshot: ViewportSnapshot, previous?: HTMLElement): HTMLElement | undefined {
     const root = snapshot.container?.isConnected ? snapshot.container : document;
-    const matches = (node: HTMLElement): boolean => root.contains(node) && !node.closest(unavailable) && postId(node) === snapshot.anchor;
+    const matches = (node: HTMLElement): boolean => root.contains(node) && !node.closest(unavailable) && postId(node) === snapshot.anchor
+      && (isXPostPath(location.pathname) || !node.closest(X_WEB_COLUMN) || !node.querySelector('a[aria-current="page"][href*="/status/"]'));
     return previous && matches(previous) ? previous
       : [...root.querySelectorAll<HTMLElement>(`${X_COLUMN} ${X_POST}`)].find(matches);
+  }
+  // Virtual rows can return with stale translateY values. Close temporary
+  // gaps on the inner cards without changing X's measured list positions.
+  private alignRows(anchor: HTMLElement): void {
+    const row = anchor.closest<HTMLElement>('li[data-index]');
+    const next = new Map<HTMLElement, number>();
+    if (row?.parentElement && row.style.position === 'absolute') {
+      const rows = [...row.parentElement.children].filter((n): n is HTMLElement => n instanceof HTMLElement && n.matches('li[data-index]'));
+      let bottom: number | undefined;
+      let index = -1;
+      for (const item of rows) {
+        this.sizeObserver?.observe(item);
+        const rect = item.getBoundingClientRect();
+        const card = item.firstElementChild;
+        const current = Number(item.dataset.index);
+        if (!(card instanceof HTMLElement) || !card.matches('[data-navigation-stop]') || !rect.height) {
+          bottom = undefined; continue;
+        }
+        const delta: number = bottom !== undefined && current === index + 1 ? Math.round(bottom - rect.top) : 0;
+        const offset = Math.abs(delta) > 1 && Math.abs(delta) < innerHeight ? delta : 0;
+        if (offset) next.set(card, offset);
+        bottom = rect.bottom + offset;
+        index = current;
+      }
+    }
+    for (const card of this.rowOffsets.keys()) if (!next.has(card)) card.style.removeProperty('--ft-row-offset');
+    for (const [card, offset] of next) if (this.rowOffsets.get(card) !== offset) card.style.setProperty('--ft-row-offset', `${offset}px`);
+    this.rowOffsets = next;
   }
   private correctOffset(pending: AnchorState): boolean {
     const { request, anchor: previous } = pending;
     const anchor = request.kind === 'open' ? this.findOpenedPost(request) : this.findReturningPost(request.target, previous);
     if (!anchor) { delete pending.anchor; return false; }
     pending.anchor = anchor;
-    const rect = anchor.getBoundingClientRect();
-    if (rect.height <= 0) return false;
     const column = anchor.closest(X_COLUMN) ?? anchor;
     if (column !== pending.column || anchor !== previous) {
       pending.column = column;
@@ -191,6 +242,9 @@ export class XPostViewport {
         if (anchor !== column) this.sizeObserver.observe(anchor);
       }
     }
+    if (request.kind === 'return' && column.matches(X_WEB_COLUMN)) this.alignRows(anchor);
+    const rect = anchor.getBoundingClientRect();
+    if (rect.height <= 0) return false;
     const container = scrollContainer(anchor);
     const top = request.kind === 'return' ? request.target.top : this.topBelowToolbar(column, container);
     const delta = rect.top - top;
@@ -203,12 +257,14 @@ export class XPostViewport {
   }
   private topBelowToolbar(column: Element, container: HTMLElement | null): number {
     let top = container?.getBoundingClientRect().top ?? 0;
-    for (let node = column.querySelector<HTMLElement>(X_BACK); node && node !== column; node = node.parentElement) {
+    for (let node = column.querySelector<HTMLElement>(X_COLUMN_BACK); node && node !== column; node = node.parentElement) {
       if (['sticky', 'fixed'].includes(getComputedStyle(node).position)) top = Math.max(top, node.getBoundingClientRect().bottom);
     }
     return top + 12;
   }
   private cancel = (): void => {
+    for (const card of this.rowOffsets.keys()) card.style.removeProperty('--ft-row-offset');
+    this.rowOffsets.clear();
     clearTimeout(this.timer); this.timer = undefined;
     if (this.restoreFrame !== undefined) cancelAnimationFrame(this.restoreFrame); this.restoreFrame = undefined;
     this.restoreObserver?.disconnect(); this.restoreObserver = undefined; this.pendingAnchor = undefined;
