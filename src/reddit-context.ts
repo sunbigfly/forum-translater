@@ -1,3 +1,4 @@
+import { X_POST } from './x-dom';
 import { contentIdentity, discover, sourceSnapshot } from './reddit';
 import type { Kind } from './settings';
 const POST = 'shreddit-post,.thing.link,[data-testid="post-container"]';
@@ -5,7 +6,7 @@ const COMMENT = 'shreddit-comment,.thing.comment,[data-testid="comment"]';
 export interface RedditThreadContext { title: string; body: string; parents: string[] }
 const original = (element: HTMLElement | undefined, limit: number): string => element ? (sourceSnapshot(element).textContent ?? '').trim().slice(0, limit) : '';
 export function redditContext(element: HTMLElement, kind: Kind): RedditThreadContext | undefined {
-  if (element.closest('article[data-testid="tweet"]')) return;
+  if (element.closest(X_POST)) return;
   let post = element.closest<HTMLElement>(POST);
   if (!post && kind === 'comment') {
     const id = location.pathname.match(/\/comments\/([a-z0-9]+)/i)?.[1];

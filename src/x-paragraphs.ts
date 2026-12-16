@@ -1,7 +1,8 @@
+import { X_TEXT } from './x-dom';
 import { OWNED, sourceSnapshot } from './reddit';
 export interface XParagraphs { snapshot: HTMLDivElement; ranges: Range[]; separators: Range[] }
 export function xParagraphs(root: HTMLElement): XParagraphs | undefined {
-  if (!root.matches('[data-testid="tweetText"]')) return;
+  if (!root.matches(X_TEXT)) return;
   const segments: { node: Text | HTMLBRElement; start: number; end: number }[] = [];
   let text = '';
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);

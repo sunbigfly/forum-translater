@@ -1,3 +1,4 @@
+import { X_BACK, X_COLUMN, X_POST } from './x-dom';
 import { XPostViewport } from './x-post-viewport';
 import { isXPostPath, XPostModal } from './x-post-modal';
 import { isXSite, type Settings } from './settings';
@@ -9,7 +10,7 @@ import { ScrollIdleQueue } from './scroll-idle-queue';
 type LayoutSettings = Pick<Settings, 'xCollapseSidebar' | 'xHideFloatingIcons' | 'xHideRightSidebar' | 'xHideAds'>;
 const launchers = '[data-testid="GrokDrawer"],[data-testid="DMDrawer"],button[aria-label*="Grok"],[role="button"][aria-label*="Grok"],a[href="/i/grok"],[aria-label="Chat"],[aria-label="聊天"],[aria-label="Messages"],[aria-label="私信"]';
 const dialogSelector = '[role="dialog"],dialog[open]';
-const primaryColumn = '[data-testid="primaryColumn"]';
+const primaryColumn = X_COLUMN;
 const isAvailable = (node: Element): boolean => !node.closest('[hidden],[inert],[aria-hidden="true"]');
 
 export class XLayout {
@@ -78,7 +79,7 @@ export class XLayout {
     this.ads.reconcile(this.settings.xHideAds);
   }
   private scanNavigation(): void {
-    const nav = document.querySelector<HTMLElement>('header[role="banner"] nav');
+    const nav = document.querySelector<HTMLElement>('header[role="banner"] nav,[data-rail-overflow] > nav');
     const rail = nav?.parentElement;
     if (rail && nav && this.toggle && this.brand) {
       if (this.rail !== rail) { this.rail?.removeAttribute('data-ft-x-rail'); this.rail = rail; rail.setAttribute('data-ft-x-rail', ''); }
@@ -86,7 +87,7 @@ export class XLayout {
       if (this.brand.parentElement !== rail || this.brand.nextElementSibling !== nav) rail.insertBefore(this.brand, nav);
       // Hide only the logo link, never its heading/container: host variants can
       // put the navigation and our control inside that same container.
-      const logo = [...document.querySelectorAll<HTMLElement>('header[role="banner"] h1 a[href="/home"],header[role="banner"] a[aria-label="X"][href="/home"]')]
+      const logo = [...document.querySelectorAll<HTMLElement>('div:has(+ [data-rail-overflow]) > a[aria-label="X"],header[role="banner"] h1 a[href="/home"],header[role="banner"] a[aria-label="X"][href="/home"]')]
         .find(node => !node.closest('nav,[data-ft-owned]') && !node.contains(nav) && !node.contains(this.toggle ?? null));
       if (this.logo !== logo) {
         this.logo?.removeAttribute('data-ft-x-native-logo'); this.logo = logo ?? undefined;
@@ -129,14 +130,14 @@ export class XLayout {
     const path = location.pathname ?? '';
     const postRoute = isXPostPath(path);
     if (!postRoute && !/^\/(?:messages|i\/chat)(?:\/|$)/.test(path)) return;
-    const backs = [...document.querySelectorAll<HTMLElement>('[data-testid="app-bar-back"]')]
-      .filter(button => isAvailable(button) && !button.matches(':disabled,[aria-disabled="true"]'));
+    const backs = [...document.querySelectorAll<HTMLElement>(X_BACK)]
+      .filter(button => isAvailable(button) && (button.matches('[data-testid]') || button.getClientRects().length > 0) && !button.matches(':disabled,[aria-disabled="true"]'));
     const modalBack = backs.filter(button => {
       const dialog = button.closest(dialogSelector);
       if (!dialog) return false;
       if (dialog.hasAttribute('data-ft-x-native-post')) return true;
       const column = button.closest(primaryColumn);
-      return !!column && [...column.querySelectorAll('article[data-testid="tweet"]')].some(tweet => tweet.closest(dialogSelector) === dialog);
+      return !!column && [...column.querySelectorAll(X_POST)].some(tweet => tweet.closest(dialogSelector) === dialog);
     }).at(-1);
     const back = modalBack ?? (postRoute ? backs.find(button => button.closest(primaryColumn) && !button.closest(dialogSelector)) : undefined);
     if (!back) return;

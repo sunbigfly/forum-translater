@@ -1,9 +1,10 @@
+import { X_POST, X_TEXT, X_WEB_TEXT } from './x-dom';
 import { contentIdentity, sourceSnapshot } from './reddit';
 
-export const X_NATIVE_MORE = '[data-testid="tweet-text-show-more-link"]';
+export const X_NATIVE_MORE = `:is([data-testid="tweet-text-show-more-link"],${X_WEB_TEXT} > button[lang][type="button"])`;
 
 export function nativeMoreButton(source: HTMLElement): HTMLElement | null {
-  if (!source.matches('[data-testid="tweetText"]')) return null;
+  if (!source.matches(X_TEXT)) return null;
   return source.querySelector<HTMLElement>(X_NATIVE_MORE)
     ?? source.parentElement?.querySelector<HTMLElement>(`:scope > ${X_NATIVE_MORE}`)
     ?? null;
@@ -12,7 +13,7 @@ export function nativeMoreButton(source: HTMLElement): HTMLElement | null {
 type Data = Record<string, unknown>;
 const object = (value: unknown): Data | undefined => value !== null && typeof value === 'object' ? value as Data : undefined;
 function tweetData(root: HTMLElement, id: string): Data | undefined {
-  const article = root.closest('article[data-testid="tweet"]');
+  const article = root.closest(X_POST);
   for (let node: Element | null = root; node && article?.contains(node); node = node.parentElement) {
     const key = Object.keys(node).find(name => name.startsWith('__reactFiber$'));
     let fiber = object(key ? (node as unknown as Data)[key] : undefined);
@@ -56,16 +57,16 @@ export class XLongPosts {
   private posts = new Map<HTMLElement, ExpandedPost>();
   constructor(private readonly onExpand?: (remainder: HTMLElement) => void) {}
   prepare(source: HTMLElement): HTMLElement {
-    if (!source.matches('[data-testid="tweetText"]') || source.closest('[data-ft-long-post]')) return source;
+    if (!source.matches(X_TEXT) || source.closest('[data-ft-long-post]')) return source;
     const existing = this.posts.get(source);
     const signature = sourceSnapshot(source).innerHTML; const identity = contentIdentity(source);
     if (existing) {
       if (signature === existing.signature && identity === existing.identity && existing.wrapper.isConnected) return existing.body;
       this.remove(existing);
     }
-    const article = source.closest('article[data-testid="tweet"]');
+    const article = source.closest(X_POST);
     // A quote has its own identity; never attach the outer post's full text to it.
-    if (article?.querySelector('[data-testid="tweetText"]') !== source) return source;
+    if (article?.querySelector(X_TEXT) !== source) return source;
     const more = nativeMoreButton(source);
     if (!more) return source;
     const text = fullPostText(source)?.replace(/\r\n?/g, '\n').trim();

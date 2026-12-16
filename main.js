@@ -3,7 +3,7 @@
 // @name:en      Forum Translator
 // @description:en Translate Reddit and X paragraph by paragraph, learn advanced vocabulary, and resize media proportionally.
 // @namespace    sunbigfly/forum-translater
-// @version      0.2.20
+// @version      0.2.21
 // @description  逐段翻译 Reddit 与 X，提取六级及以上词汇，支持流式译文、单词收藏和 X 图片视频等比缩放。
 // @homepageURL  https://github.com/sunbigfly/forum-translater
 // @supportURL   https://github.com/sunbigfly/forum-translater/issues
@@ -35,6 +35,27 @@
 /*! MIT (c) 2026 sunbigfly. Translation primitives adapted from Hacker News Reader Lite; see THIRD_PARTY_NOTICES.md. */
 "use strict";
 (() => {
+  // src/x-dom.ts
+  var X_POST = ':is(article[data-testid="tweet"],[data-navigation-stop] article)';
+  var X_WEB_TEXT = '[data-navigation-stop] article div[lang][dir="auto"].whitespace-pre-wrap';
+  var X_TEXT = `:is([data-testid="tweetText"],${X_WEB_TEXT})`;
+  var webColumn = 'main[class*="--x-main-column-width"]';
+  var X_COLUMN = `:is([data-testid="primaryColumn"],${webColumn})`;
+  var X_BACK = `[data-testid="app-bar-back"],${webColumn} button:is([aria-label="Back"],[aria-label="返回"]):not(article *)`;
+  function postHref(article) {
+    const timestamp = article.querySelector("time")?.closest("a");
+    if (timestamp?.closest("article") === article) return timestamp.getAttribute("href") ?? "";
+    let fallback = "";
+    for (const link2 of article.querySelectorAll('a[href*="/status/"]')) {
+      if (link2.closest("article") !== article || link2.closest(`${X_TEXT},[data-ft-owned]`)) continue;
+      const href = link2.getAttribute("href") ?? "";
+      if (!/^\/(?:\w+|i\/web)\/status\/\d+\/?(?:[?#].*)?$/.test(href)) continue;
+      if (link2.matches('[id$="-time"],[aria-current="page"]')) return href;
+      fallback ||= href;
+    }
+    return fallback;
+  }
+
   // src/reddit.ts
   var OWNED = "[data-ft-owned]";
   var X_ARTICLE = '[data-testid="twitterArticleRichTextView"],[data-testid="longformRichTextComponent"]';
@@ -45,7 +66,7 @@
     ["title", '[data-testid="twitterArticleTitle"], [data-testid="twitter-article-title"]'],
     // Observe article blocks separately: a whole-article owner starts every
     // paragraph at once and rebuilds the entire document on each partial result.
-    ["body", `[data-testid="tweetText"], :is(${X_ARTICLE}) :is(${X_ARTICLE_BLOCK}), :is(${X_ARTICLE}):not(:has(:is(${X_ARTICLE_BLOCK})))`],
+    ["body", `${X_TEXT}, :is(${X_ARTICLE}) :is(${X_ARTICLE_BLOCK}), :is(${X_ARTICLE}):not(:has(:is(${X_ARTICLE_BLOCK})))`],
     ["body", 'shreddit-post [slot="text-body"], shreddit-post [id$="-post-rtjson-content"], .thing.link > .entry .usertext-body > .md, [data-testid="post-container"] [data-click-id="text"]'],
     ["body", '[data-testid="search-post-with-content-preview"] [data-testid="sdui-post-unit"] > search-telemetry-tracker > a:not([data-testid])'],
     ["comment", 'shreddit-comment [slot="comment"], .thing.comment > .entry .usertext-body > .md, [data-testid="comment"]']
@@ -124,9 +145,9 @@
     return result;
   }
   function contentIdentity(element) {
-    const tweet = element.closest('article[data-testid="tweet"]');
+    const tweet = element.closest(X_POST);
     if (tweet) {
-      const href2 = tweet.querySelector("time")?.closest("a")?.getAttribute("href") ?? "";
+      const href2 = postHref(tweet);
       const id2 = /\/status\/(\d+)(?:[/?#]|$)/.exec(href2)?.[1];
       if (id2) return `x:status:${id2}`;
       if (href2) return href2;
@@ -269,7 +290,7 @@
   var COMMENT = 'shreddit-comment,.thing.comment,[data-testid="comment"]';
   var original = (element, limit) => element ? (sourceSnapshot(element).textContent ?? "").trim().slice(0, limit) : "";
   function redditContext(element, kind) {
-    if (element.closest('article[data-testid="tweet"]')) return;
+    if (element.closest(X_POST)) return;
     let post = element.closest(POST);
     if (!post && kind === "comment") {
       const id = location.pathname.match(/\/comments\/([a-z0-9]+)/i)?.[1];
@@ -2953,7 +2974,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
 
   // src/x-paragraphs.ts
   function xParagraphs(root) {
-    if (!root.matches('[data-testid="tweetText"]')) return;
+    if (!root.matches(X_TEXT)) return;
     const segments = [];
     let text2 = "";
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
@@ -3007,14 +3028,14 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   }
 
   // src/x-long-posts.ts
-  var X_NATIVE_MORE = '[data-testid="tweet-text-show-more-link"]';
+  var X_NATIVE_MORE = `:is([data-testid="tweet-text-show-more-link"],${X_WEB_TEXT} > button[lang][type="button"])`;
   function nativeMoreButton(source) {
-    if (!source.matches('[data-testid="tweetText"]')) return null;
+    if (!source.matches(X_TEXT)) return null;
     return source.querySelector(X_NATIVE_MORE) ?? source.parentElement?.querySelector(`:scope > ${X_NATIVE_MORE}`) ?? null;
   }
   var object = (value) => value !== null && typeof value === "object" ? value : void 0;
   function tweetData(root, id) {
-    const article = root.closest('article[data-testid="tweet"]');
+    const article = root.closest(X_POST);
     for (let node2 = root; node2 && article?.contains(node2); node2 = node2.parentElement) {
       const key = Object.keys(node2).find((name) => name.startsWith("__reactFiber$"));
       let fiber = object(key ? node2[key] : void 0);
@@ -3052,7 +3073,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     }
     posts = /* @__PURE__ */ new Map();
     prepare(source) {
-      if (!source.matches('[data-testid="tweetText"]') || source.closest("[data-ft-long-post]")) return source;
+      if (!source.matches(X_TEXT) || source.closest("[data-ft-long-post]")) return source;
       const existing = this.posts.get(source);
       const signature = sourceSnapshot(source).innerHTML;
       const identity = contentIdentity(source);
@@ -3060,8 +3081,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         if (signature === existing.signature && identity === existing.identity && existing.wrapper.isConnected) return existing.body;
         this.remove(existing);
       }
-      const article = source.closest('article[data-testid="tweet"]');
-      if (article?.querySelector('[data-testid="tweetText"]') !== source) return source;
+      const article = source.closest(X_POST);
+      if (article?.querySelector(X_TEXT) !== source) return source;
       const more = nativeMoreButton(source);
       if (!more) return source;
       const text2 = fullPostText(source)?.replace(/\r\n?/g, "\n").trim();
@@ -3139,11 +3160,11 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   var isPost = () => isXPostPath(location.pathname ?? "");
   var marker = "data-ft-x-native-post";
   var backgroundMarker = "data-ft-x-post-background";
-  var primaryColumn = '[data-testid="primaryColumn"]';
+  var primaryColumn = X_COLUMN;
   var postSurface = '[role="dialog"],[data-ft-x-native-post]';
   var hidden = '[aria-hidden="true"],[hidden],[inert]';
   function postColumns() {
-    return [...document.querySelectorAll(primaryColumn)].filter((column) => !column.closest(hidden) && [...column.querySelectorAll('[data-testid="app-bar-back"]')].some((back) => back.closest(primaryColumn) === column));
+    return [...document.querySelectorAll(primaryColumn)].filter((column) => !column.closest(hidden) && [...column.querySelectorAll(X_BACK)].some((back) => back.closest(primaryColumn) === column));
   }
   function activeDialogColumn(columns) {
     return columns.filter((column) => column.closest(postSurface)).at(-1);
@@ -4725,9 +4746,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       for (const node2 of event.composedPath()) {
         if (!(node2 instanceof Element)) continue;
         if (node2.closest(OWNED)) return;
-        const owner = node2.closest('article[data-testid="tweet"],shreddit-comment,.thing.comment,[data-testid="comment"],details');
+        const owner = node2.closest(`${X_POST},shreddit-comment,.thing.comment,[data-testid="comment"],details`);
         if (!owner) continue;
-        if (event.type === "click" && node2.closest(X_NATIVE_MORE) && owner instanceof HTMLElement && owner.matches('article[data-testid="tweet"]')) {
+        if (event.type === "click" && node2.closest(X_NATIVE_MORE) && owner instanceof HTMLElement && owner.matches(X_POST)) {
           const expires = Date.now() + 3e3;
           this.nativeExpansions.set(owner, expires);
           setTimeout(() => {
@@ -4858,7 +4879,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         return;
       }
       const column = activeXPostColumn();
-      const article = [...column?.querySelectorAll('article[data-testid="tweet"]') ?? []].find((node2) => contentIdentity(node2) === identity && !isXPostBackground(node2));
+      const article = [...column?.querySelectorAll(X_POST) ?? []].find((node2) => contentIdentity(node2) === identity && !isXPostBackground(node2));
       if (!article) return;
       this.cachedPostRoute = this.observedXRoute;
       this.roots.add(article);
@@ -5207,7 +5228,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         hasRenderedTranslation ||= translations.size > 0;
         if (box.hidden !== inline) box.hidden = inline;
         if (entry.kind !== "title" && this.settings.vocabulary && !entry.learning) {
-          const owner = entry.element.closest('article[data-testid="tweet"],shreddit-post,.thing.link,[data-testid="post-container"],[data-testid="search-post-with-content-preview"]');
+          const owner = entry.element.closest(`${X_POST},shreddit-post,.thing.link,[data-testid="post-container"],[data-testid="search-post-with-content-preview"]`);
           const permalink = owner?.querySelector("time")?.closest("a")?.getAttribute("href") ?? owner?.getAttribute("permalink") ?? owner?.querySelector('a[href*="/comments/"]')?.getAttribute("href") ?? location.href;
           entry.learning = mountVocabulary(learningAnchor(entry.element, box), postContext, new URL(permalink, location.href).href, this.service, { original: entry.element, translations: entry.inlineBoxes.length ? entry.inlineBoxes : [box] });
         }
@@ -6198,9 +6219,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   var route = () => `${location.pathname}${location.search ?? ""}`;
   var unavailable = '[aria-hidden="true"],[hidden],[inert]';
   function postId(article) {
-    const timestamp = article.querySelector('a[href*="/status/"]:has(time)');
-    const link2 = timestamp ?? article.querySelector('a[href*="/status/"]');
-    return /\/status\/(\d+)/.exec(link2?.getAttribute("href") ?? "")?.[1];
+    return /\/status\/(\d+)/.exec(postHref(article))?.[1];
   }
   function scrollContainer(article) {
     for (let parent = article.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
@@ -6234,11 +6253,11 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     capture = (event) => {
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
-      if (isXPostPath(location.pathname) && target?.closest('[data-testid="app-bar-back"]')) {
+      if (isXPostPath(location.pathname) && target?.closest(X_BACK)) {
         this.restore();
         return;
       }
-      const article = target?.closest('article[data-testid="tweet"]');
+      const article = target?.closest(X_POST);
       if (!article || target?.closest("[data-ft-owned]")) return;
       const link2 = target?.closest("a[href]");
       const control = target?.closest('button,[role="button"],input,textarea,video');
@@ -6258,7 +6277,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         top: rect.top,
         container: scrollContainer(article),
         entry: article,
-        column: article.closest('[data-testid="primaryColumn"]')
+        column: article.closest(X_COLUMN)
       });
       if (this.snapshots.length > 20) this.snapshots.shift();
     };
@@ -6307,7 +6326,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     findOpenedPost(request) {
       const column = activeXPostColumn();
       if (!column) return;
-      return [...column.querySelectorAll('article[data-testid="tweet"]')].find((node2) => postId(node2) === request.target.anchor && !node2.closest(unavailable) && !isXPostBackground(node2) && (!request.source || node2 !== request.source.entry || column !== request.source.column));
+      return [...column.querySelectorAll(X_POST)].find((node2) => postId(node2) === request.target.anchor && !node2.closest(unavailable) && !isXPostBackground(node2) && (!request.source || node2 !== request.source.entry || column !== request.source.column));
     }
     restore() {
       if (this.pendingAnchor?.request.kind === "return" && !this.pendingAnchor.positioned) return;
@@ -6371,7 +6390,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     findReturningPost(snapshot, previous) {
       const root = snapshot.container?.isConnected ? snapshot.container : document;
       const matches = (node2) => root.contains(node2) && !node2.closest(unavailable) && postId(node2) === snapshot.anchor;
-      return previous && matches(previous) ? previous : [...root.querySelectorAll('[data-testid="primaryColumn"] article[data-testid="tweet"]')].find(matches);
+      return previous && matches(previous) ? previous : [...root.querySelectorAll(`${X_COLUMN} ${X_POST}`)].find(matches);
     }
     correctOffset(pending) {
       const { request, anchor: previous } = pending;
@@ -6383,7 +6402,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       pending.anchor = anchor;
       const rect = anchor.getBoundingClientRect();
       if (rect.height <= 0) return false;
-      const column = anchor.closest('[data-testid="primaryColumn"]') ?? anchor;
+      const column = anchor.closest(X_COLUMN) ?? anchor;
       if (column !== pending.column || anchor !== previous) {
         pending.column = column;
         if (typeof ResizeObserver === "function") {
@@ -6405,7 +6424,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     }
     topBelowToolbar(column, container) {
       let top = container?.getBoundingClientRect().top ?? 0;
-      for (let node2 = column.querySelector('[data-testid="app-bar-back"]'); node2 && node2 !== column; node2 = node2.parentElement) {
+      for (let node2 = column.querySelector(X_BACK); node2 && node2 !== column; node2 = node2.parentElement) {
         if (["sticky", "fixed"].includes(getComputedStyle(node2).position)) top = Math.max(top, node2.getBoundingClientRect().bottom);
       }
       return top + 12;
@@ -6443,11 +6462,12 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   function isXAd(article) {
     const candidates = article.querySelectorAll('[data-testid="promotedIndicator"],span');
     for (const marker2 of candidates) {
-      if (marker2.closest("article") !== article || marker2.closest('[data-testid="tweetText"],[data-testid="User-Name"],[data-ft-owned],a,time')) continue;
-      if (marker2.matches('[data-testid="promotedIndicator"]')) return true;
-      if (!/^(广告|廣告|推广|推廣|Ad|Promoted|Sponsored)$/i.test(marker2.textContent?.trim() ?? "")) continue;
+      const promoted = marker2.matches('[data-testid="promotedIndicator"]');
+      if (!promoted && !/^(广告|廣告|推广|推廣|Ad|Promoted|Sponsored)$/i.test(marker2.textContent?.trim() ?? "")) continue;
+      if (marker2.closest("article") !== article || marker2.closest(`${X_TEXT},[data-testid="User-Name"],[data-ft-owned],a,time`)) continue;
+      if (promoted) return true;
       for (let header = marker2.parentElement; header && header !== article; header = header.parentElement) {
-        if (header.querySelector('[data-testid="tweetText"]')) break;
+        if (header.querySelector(X_TEXT)) break;
         if (header.querySelector('[data-testid="User-Name"]') && header.querySelector('[data-testid="caret"]')) return true;
       }
     }
@@ -6457,7 +6477,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     hidden = /* @__PURE__ */ new Set();
     reconcile(enabled) {
       const next = /* @__PURE__ */ new Set();
-      if (enabled) for (const article of document.querySelectorAll('[data-testid="primaryColumn"] article[data-testid="tweet"]')) {
+      if (enabled) for (const article of document.querySelectorAll(`${X_COLUMN} ${X_POST}`)) {
         if (article.parentElement?.closest("article") || !isXAd(article)) continue;
         next.add(article.closest('[data-testid="cellInnerDiv"]') ?? article);
       }
@@ -6528,9 +6548,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       }
       const selector = this.kind === "video" ? '[data-testid="videoPlayer"],video' : '[data-testid="tweetPhoto"],img[src*="pbs.twimg.com/media/"],img[data-testid="card_img"],[data-testid="card.layoutLarge.media"] img';
       const articleContent = '[data-testid="twitterArticleRichTextView"],[data-testid="longformRichTextComponent"],[data-block="true"]';
-      const containsPost = (node2) => node2.matches(articleContent) || [...node2.querySelectorAll(`[data-testid="tweetText"],[data-testid="User-Name"],[data-testid^="UserAvatar"],time,[role="group"],${articleContent}`)].some((item) => !item.closest('[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-ft-owned]'));
+      const containsPost = (node2) => node2.matches(articleContent) || [...node2.querySelectorAll(`${X_TEXT},[data-testid="User-Name"],[data-testid^="UserAvatar"],time,a[id$="-time"],[role="group"],${articleContent}`)].some((item) => !item.closest('[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-ft-owned]'));
       const desired = new Set(mediaRoots);
-      for (const player of mediaRoots ? [] : document.querySelectorAll(`[data-testid="primaryColumn"] article[data-testid="tweet"] :is(${selector})`)) {
+      for (const player of mediaRoots ? [] : document.querySelectorAll(`${X_COLUMN} ${X_POST} :is(${selector})`)) {
         if (this.kind === "image" && player.closest('[data-ft-video-resizable],[data-testid="videoComponent"],[data-testid="videoPlayer"]')) continue;
         const known = player.closest(`[${this.attribute}]`);
         if (known && this.roots.has(known) && this.parents.get(known) === known.parentElement && (desired.has(known) || !containsPost(known))) {
@@ -6695,7 +6715,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   // src/x-layout.ts
   var launchers = '[data-testid="GrokDrawer"],[data-testid="DMDrawer"],button[aria-label*="Grok"],[role="button"][aria-label*="Grok"],a[href="/i/grok"],[aria-label="Chat"],[aria-label="聊天"],[aria-label="Messages"],[aria-label="私信"]';
   var dialogSelector = '[role="dialog"],dialog[open]';
-  var primaryColumn2 = '[data-testid="primaryColumn"]';
+  var primaryColumn2 = X_COLUMN;
   var isAvailable = (node2) => !node2.closest('[hidden],[inert],[aria-hidden="true"]');
   var XLayout = class {
     constructor(settings, save) {
@@ -6787,7 +6807,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       this.ads.reconcile(this.settings.xHideAds);
     }
     scanNavigation() {
-      const nav = document.querySelector('header[role="banner"] nav');
+      const nav = document.querySelector('header[role="banner"] nav,[data-rail-overflow] > nav');
       const rail = nav?.parentElement;
       if (rail && nav && this.toggle && this.brand) {
         if (this.rail !== rail) {
@@ -6796,7 +6816,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           rail.setAttribute("data-ft-x-rail", "");
         }
         if (this.brand.parentElement !== rail || this.brand.nextElementSibling !== nav) rail.insertBefore(this.brand, nav);
-        const logo = [...document.querySelectorAll('header[role="banner"] h1 a[href="/home"],header[role="banner"] a[aria-label="X"][href="/home"]')].find((node2) => !node2.closest("nav,[data-ft-owned]") && !node2.contains(nav) && !node2.contains(this.toggle ?? null));
+        const logo = [...document.querySelectorAll('div:has(+ [data-rail-overflow]) > a[aria-label="X"],header[role="banner"] h1 a[href="/home"],header[role="banner"] a[aria-label="X"][href="/home"]')].find((node2) => !node2.closest("nav,[data-ft-owned]") && !node2.contains(nav) && !node2.contains(this.toggle ?? null));
         if (this.logo !== logo) {
           this.logo?.removeAttribute("data-ft-x-native-logo");
           this.logo = logo ?? void 0;
@@ -6849,13 +6869,13 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const path = location.pathname ?? "";
       const postRoute = isXPostPath(path);
       if (!postRoute && !/^\/(?:messages|i\/chat)(?:\/|$)/.test(path)) return;
-      const backs = [...document.querySelectorAll('[data-testid="app-bar-back"]')].filter((button2) => isAvailable(button2) && !button2.matches(':disabled,[aria-disabled="true"]'));
+      const backs = [...document.querySelectorAll(X_BACK)].filter((button2) => isAvailable(button2) && (button2.matches("[data-testid]") || button2.getClientRects().length > 0) && !button2.matches(':disabled,[aria-disabled="true"]'));
       const modalBack = backs.filter((button2) => {
         const dialog = button2.closest(dialogSelector);
         if (!dialog) return false;
         if (dialog.hasAttribute("data-ft-x-native-post")) return true;
         const column = button2.closest(primaryColumn2);
-        return !!column && [...column.querySelectorAll('article[data-testid="tweet"]')].some((tweet) => tweet.closest(dialogSelector) === dialog);
+        return !!column && [...column.querySelectorAll(X_POST)].some((tweet) => tweet.closest(dialogSelector) === dialog);
       }).at(-1);
       const back = modalBack ?? (postRoute ? backs.find((button2) => button2.closest(primaryColumn2) && !button2.closest(dialogSelector)) : void 0);
       if (!back) return;
@@ -7196,13 +7216,21 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
 [data-ft-owned="translation"][data-translation-theme="paper"]:not(.ft-translation-only){--ft-translation-block-chrome:calc(.7em + 2px);padding:.35em .7em;border:1px solid #8884;border-radius:.6em;background:#8888880a;box-shadow:0 .18em .55em #0f172a12}
 /* Preserve bare-text translations, but collapse host markup whitespace around blocks. */
 [data-ft-owned="translation"]:not(:has(> :is(p,ul,ol,blockquote,pre,table,h1,h2,h3,h4))){white-space:pre-wrap}
+/* X Web sizes both rails through CSS variables and a two-column grid. */
+[data-ft-x-sidebar-collapsed] div:has(> [data-rail-overflow]){--x-sidebar-open:0!important}
+[data-ft-x-right-hidden] div:has(> main[class*="--x-main-column-width"] + aside){grid-template-columns:minmax(0,1fr)!important}
+[data-ft-x-right-hidden] main[class*="--x-main-column-width"] + aside{display:none!important}
+@media(min-width:1024px){
+[data-ft-x-right-hidden] main[class*="--x-main-column-width"]{max-width:70vw!important}
+}
+[data-navigation-stop] article div[lang][dir="auto"].whitespace-pre-wrap:has([data-ft-owned="translation"]){display:block!important;-webkit-line-clamp:unset!important;overflow:visible!important}
 [data-testid="tweetText"] > [data-ft-owned="translation"]{margin-block:6px 12px}
 /* Short translations hug their text; long paragraphs wrap within the post. */
-article[data-testid="tweet"] [data-ft-owned="translation"]{width:fit-content;max-width:100%;min-width:0;align-self:flex-start}
-article[data-testid="tweet"] [data-ft-owned="translation"]:not(.ft-translation-only){margin-block-start:12px}
+:is(article[data-testid="tweet"],[data-navigation-stop] article) [data-ft-owned="translation"]{width:fit-content;max-width:100%;min-width:0;align-self:flex-start}
+:is(article[data-testid="tweet"],[data-navigation-stop] article) [data-ft-owned="translation"]:not(.ft-translation-only){margin-block-start:12px}
 /* The host's line clamp otherwise clips translations inserted between paragraphs. */
 article[data-testid="tweet"] [data-testid="tweetText"]:not([data-ft-long-source]):has([data-ft-owned="translation"]){display:block!important;-webkit-line-clamp:unset!important;line-clamp:unset!important;max-height:none!important;overflow:visible!important}
-article[data-testid="tweet"] [data-ft-owned="translation"]{height:auto;max-height:none;overflow:visible;text-overflow:clip}
+:is(article[data-testid="tweet"],[data-navigation-stop] article) [data-ft-owned="translation"]{height:auto;max-height:none;overflow:visible;text-overflow:clip}
 /* Neutralize the post-wide hover fill while preserving child button feedback. */
 article[data-testid="tweet"]{background-color:transparent!important}
 /* Keep X post text at the timeline reading size, including expanded posts. */

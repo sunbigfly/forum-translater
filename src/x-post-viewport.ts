@@ -1,3 +1,4 @@
+import { postHref, X_BACK, X_COLUMN, X_POST } from './x-dom';
 import { activeXPostColumn, isXPostBackground, isXPostPath } from './x-post-modal';
 
 interface AnchorTarget { route: string; width: number; anchor: string }
@@ -8,9 +9,7 @@ interface AnchorState { request: AnchorRequest; anchor?: HTMLElement; column?: E
 const route = (): string => `${location.pathname}${location.search ?? ''}`;
 const unavailable = '[aria-hidden="true"],[hidden],[inert]';
 function postId(article: HTMLElement): string | undefined {
-  const timestamp = article.querySelector<HTMLAnchorElement>('a[href*="/status/"]:has(time)');
-  const link = timestamp ?? article.querySelector<HTMLAnchorElement>('a[href*="/status/"]');
-  return /\/status\/(\d+)/.exec(link?.getAttribute('href') ?? '')?.[1];
+  return /\/status\/(\d+)/.exec(postHref(article))?.[1];
 }
 function scrollContainer(article: HTMLElement): HTMLElement | null {
   for (let parent = article.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
@@ -46,8 +45,8 @@ export class XPostViewport {
   private capture = (event: MouseEvent): void => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.defaultPrevented) return;
     const target = event.target instanceof Element ? event.target : null;
-    if (isXPostPath(location.pathname) && target?.closest('[data-testid="app-bar-back"]')) { this.restore(); return; }
-    const article = target?.closest<HTMLElement>('article[data-testid="tweet"]');
+    if (isXPostPath(location.pathname) && target?.closest(X_BACK)) { this.restore(); return; }
+    const article = target?.closest<HTMLElement>(X_POST);
     if (!article || target?.closest('[data-ft-owned]')) return;
     const link = target?.closest<HTMLAnchorElement>('a[href]');
     const control = target?.closest('button,[role="button"],input,textarea,video');
@@ -60,7 +59,7 @@ export class XPostViewport {
     if (existing >= 0) this.snapshots.splice(existing);
     this.snapshots.push({
       route: currentRoute, width: innerWidth, anchor, top: rect.top, container: scrollContainer(article),
-      entry: article, column: article.closest('[data-testid="primaryColumn"]'),
+      entry: article, column: article.closest(X_COLUMN),
     });
     if (this.snapshots.length > 20) this.snapshots.shift();
   };
@@ -104,7 +103,7 @@ export class XPostViewport {
   private findOpenedPost(request: Extract<AnchorRequest, { kind: 'open' }>): HTMLElement | undefined {
     const column = activeXPostColumn();
     if (!column) return;
-    return [...column.querySelectorAll<HTMLElement>('article[data-testid="tweet"]')].find(node =>
+    return [...column.querySelectorAll<HTMLElement>(X_POST)].find(node =>
       postId(node) === request.target.anchor && !node.closest(unavailable) && !isXPostBackground(node)
       && (!request.source || node !== request.source.entry || column !== request.source.column));
   }
@@ -173,7 +172,7 @@ export class XPostViewport {
     const root = snapshot.container?.isConnected ? snapshot.container : document;
     const matches = (node: HTMLElement): boolean => root.contains(node) && !node.closest(unavailable) && postId(node) === snapshot.anchor;
     return previous && matches(previous) ? previous
-      : [...root.querySelectorAll<HTMLElement>('[data-testid="primaryColumn"] article[data-testid="tweet"]')].find(matches);
+      : [...root.querySelectorAll<HTMLElement>(`${X_COLUMN} ${X_POST}`)].find(matches);
   }
   private correctOffset(pending: AnchorState): boolean {
     const { request, anchor: previous } = pending;
@@ -182,7 +181,7 @@ export class XPostViewport {
     pending.anchor = anchor;
     const rect = anchor.getBoundingClientRect();
     if (rect.height <= 0) return false;
-    const column = anchor.closest('[data-testid="primaryColumn"]') ?? anchor;
+    const column = anchor.closest(X_COLUMN) ?? anchor;
     if (column !== pending.column || anchor !== previous) {
       pending.column = column;
       if (typeof ResizeObserver === 'function') {
@@ -204,7 +203,7 @@ export class XPostViewport {
   }
   private topBelowToolbar(column: Element, container: HTMLElement | null): number {
     let top = container?.getBoundingClientRect().top ?? 0;
-    for (let node = column.querySelector<HTMLElement>('[data-testid="app-bar-back"]'); node && node !== column; node = node.parentElement) {
+    for (let node = column.querySelector<HTMLElement>(X_BACK); node && node !== column; node = node.parentElement) {
       if (['sticky', 'fixed'].includes(getComputedStyle(node).position)) top = Math.max(top, node.getBoundingClientRect().bottom);
     }
     return top + 12;

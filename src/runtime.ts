@@ -1,3 +1,4 @@
+import { X_POST } from './x-dom';
 import { redditContext } from './reddit-context';
 import { mountVocabulary } from './vocabulary-ui';
 import { xParagraphs } from './x-paragraphs';
@@ -205,9 +206,9 @@ export class RedditRuntime {
     for (const node of event.composedPath()) {
       if (!(node instanceof Element)) continue;
       if (node.closest(OWNED)) return;
-      const owner = node.closest('article[data-testid="tweet"],shreddit-comment,.thing.comment,[data-testid="comment"],details');
+      const owner = node.closest(`${X_POST},shreddit-comment,.thing.comment,[data-testid="comment"],details`);
       if (!owner) continue;
-      if (event.type === 'click' && node.closest(X_NATIVE_MORE) && owner instanceof HTMLElement && owner.matches('article[data-testid="tweet"]')) {
+      if (event.type === 'click' && node.closest(X_NATIVE_MORE) && owner instanceof HTMLElement && owner.matches(X_POST)) {
         const expires = Date.now() + 3000;
         this.nativeExpansions.set(owner, expires);
         setTimeout(() => { if (this.nativeExpansions.get(owner) === expires) this.nativeExpansions.delete(owner); }, 3000);
@@ -327,7 +328,7 @@ export class RedditRuntime {
     if (!identity) return;
     if (!this.hasCachedParagraphs(identity, 'body')) { this.cachedPostRoute = this.observedXRoute; return; }
     const column = activeXPostColumn();
-    const article = [...(column?.querySelectorAll<HTMLElement>('article[data-testid="tweet"]') ?? [])]
+    const article = [...(column?.querySelectorAll<HTMLElement>(X_POST) ?? [])]
       .find(node => contentIdentity(node) === identity && !isXPostBackground(node));
     if (!article) return;
     this.cachedPostRoute = this.observedXRoute;
@@ -629,7 +630,7 @@ export class RedditRuntime {
       hasRenderedTranslation ||= translations.size > 0;
       if (box.hidden !== inline) box.hidden = inline;
       if (entry.kind !== 'title' && this.settings.vocabulary && !entry.learning) {
-        const owner = entry.element.closest('article[data-testid="tweet"],shreddit-post,.thing.link,[data-testid="post-container"],[data-testid="search-post-with-content-preview"]');
+        const owner = entry.element.closest(`${X_POST},shreddit-post,.thing.link,[data-testid="post-container"],[data-testid="search-post-with-content-preview"]`);
         const permalink = owner?.querySelector('time')?.closest('a')?.getAttribute('href') ?? owner?.getAttribute('permalink') ?? owner?.querySelector('a[href*="/comments/"]')?.getAttribute('href') ?? location.href;
         entry.learning = mountVocabulary(learningAnchor(entry.element, box), postContext, new URL(permalink, location.href).href, this.service, { original: entry.element, translations: entry.inlineBoxes.length ? entry.inlineBoxes : [box] });
       }

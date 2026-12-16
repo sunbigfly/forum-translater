@@ -1,11 +1,13 @@
+import { X_COLUMN, X_POST, X_TEXT } from './x-dom';
 export function isXAd(article: Element): boolean {
   const candidates = article.querySelectorAll('[data-testid="promotedIndicator"],span');
   for (const marker of candidates) {
-    if (marker.closest('article') !== article || marker.closest('[data-testid="tweetText"],[data-testid="User-Name"],[data-ft-owned],a,time')) continue;
-    if (marker.matches('[data-testid="promotedIndicator"]')) return true;
-    if (!/^(广告|廣告|推广|推廣|Ad|Promoted|Sponsored)$/i.test(marker.textContent?.trim() ?? '')) continue;
+    const promoted = marker.matches('[data-testid="promotedIndicator"]');
+    if (!promoted && !/^(广告|廣告|推广|推廣|Ad|Promoted|Sponsored)$/i.test(marker.textContent?.trim() ?? '')) continue;
+    if (marker.closest('article') !== article || marker.closest(`${X_TEXT},[data-testid="User-Name"],[data-ft-owned],a,time`)) continue;
+    if (promoted) return true;
     for (let header = marker.parentElement; header && header !== article; header = header.parentElement) {
-      if (header.querySelector('[data-testid="tweetText"]')) break;
+      if (header.querySelector(X_TEXT)) break;
       if (header.querySelector('[data-testid="User-Name"]') && header.querySelector('[data-testid="caret"]')) return true;
     }
   }
@@ -16,7 +18,7 @@ export class XAds {
   private hidden = new Set<HTMLElement>();
   reconcile(enabled: boolean): void {
     const next = new Set<HTMLElement>();
-    if (enabled) for (const article of document.querySelectorAll<HTMLElement>('[data-testid="primaryColumn"] article[data-testid="tweet"]')) {
+    if (enabled) for (const article of document.querySelectorAll<HTMLElement>(`${X_COLUMN} ${X_POST}`)) {
       if (article.parentElement?.closest('article') || !isXAd(article)) continue;
       next.add(article.closest<HTMLElement>('[data-testid="cellInnerDiv"]') ?? article);
     }

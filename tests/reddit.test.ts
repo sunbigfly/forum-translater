@@ -4,6 +4,19 @@ import { contentIdentity, discover, sourceSnapshot } from '../src/reddit';
 import { translationSectionPlans } from '../src/translation/translation-text';
 import { normalizeSettings } from '../src/settings';
 
+it('separates X Web post and quote identities without picking up actions or embedded status links', () => {
+  const root = document.createElement('main');
+  root.innerHTML = `<div data-navigation-stop><article>
+    <div lang="en" dir="auto" class="whitespace-pre-wrap">Main <a href="/x/status/7">link</a><button type="button" lang="en">Show more</button></div>
+    <article><a href="/b/status/22" id="b-time">Now</a><div lang="fr" dir="auto" class="whitespace-pre-wrap">Quote</div></article>
+    <a aria-current="page" href="/a/status/11">Today</a>
+    <div data-ft-owned="translation"><div lang="en" dir="auto" class="whitespace-pre-wrap">Skip</div></div>
+  </article></div><article><div lang="en" dir="auto" class="whitespace-pre-wrap">Other</div></article>`;
+  const found = discover(root);
+  expect(found.map(item => [contentIdentity(item.element), sourceSnapshot(item.element).textContent]))
+    .toEqual([['x:status:11', 'Main link'], ['x:status:22', 'Quote']]);
+});
+
 describe('Reddit content owners', () => {
   it('excludes injected translations from link labels in source snapshots', () => {
     const source = document.createElement('div'); source.innerHTML = '<a href="https://example.com">example.com</a>';

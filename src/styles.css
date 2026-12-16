@@ -43,13 +43,21 @@
 [data-ft-owned="translation"][data-translation-theme="paper"]:not(.ft-translation-only){--ft-translation-block-chrome:calc(.7em + 2px);padding:.35em .7em;border:1px solid #8884;border-radius:.6em;background:#8888880a;box-shadow:0 .18em .55em #0f172a12}
 /* Preserve bare-text translations, but collapse host markup whitespace around blocks. */
 [data-ft-owned="translation"]:not(:has(> :is(p,ul,ol,blockquote,pre,table,h1,h2,h3,h4))){white-space:pre-wrap}
+/* X Web sizes both rails through CSS variables and a two-column grid. */
+[data-ft-x-sidebar-collapsed] div:has(> [data-rail-overflow]){--x-sidebar-open:0!important}
+[data-ft-x-right-hidden] div:has(> main[class*="--x-main-column-width"] + aside){grid-template-columns:minmax(0,1fr)!important}
+[data-ft-x-right-hidden] main[class*="--x-main-column-width"] + aside{display:none!important}
+@media(min-width:1024px){
+[data-ft-x-right-hidden] main[class*="--x-main-column-width"]{max-width:70vw!important}
+}
+[data-navigation-stop] article div[lang][dir="auto"].whitespace-pre-wrap:has([data-ft-owned="translation"]){display:block!important;-webkit-line-clamp:unset!important;overflow:visible!important}
 [data-testid="tweetText"] > [data-ft-owned="translation"]{margin-block:6px 12px}
 /* Short translations hug their text; long paragraphs wrap within the post. */
-article[data-testid="tweet"] [data-ft-owned="translation"]{width:fit-content;max-width:100%;min-width:0;align-self:flex-start}
-article[data-testid="tweet"] [data-ft-owned="translation"]:not(.ft-translation-only){margin-block-start:12px}
+:is(article[data-testid="tweet"],[data-navigation-stop] article) [data-ft-owned="translation"]{width:fit-content;max-width:100%;min-width:0;align-self:flex-start}
+:is(article[data-testid="tweet"],[data-navigation-stop] article) [data-ft-owned="translation"]:not(.ft-translation-only){margin-block-start:12px}
 /* The host's line clamp otherwise clips translations inserted between paragraphs. */
 article[data-testid="tweet"] [data-testid="tweetText"]:not([data-ft-long-source]):has([data-ft-owned="translation"]){display:block!important;-webkit-line-clamp:unset!important;line-clamp:unset!important;max-height:none!important;overflow:visible!important}
-article[data-testid="tweet"] [data-ft-owned="translation"]{height:auto;max-height:none;overflow:visible;text-overflow:clip}
+:is(article[data-testid="tweet"],[data-navigation-stop] article) [data-ft-owned="translation"]{height:auto;max-height:none;overflow:visible;text-overflow:clip}
 /* Neutralize the post-wide hover fill while preserving child button feedback. */
 article[data-testid="tweet"]{background-color:transparent!important}
 /* Keep X post text at the timeline reading size, including expanded posts. */

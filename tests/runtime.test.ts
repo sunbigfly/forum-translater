@@ -789,10 +789,13 @@ it.each(['', 'First paragraph\n\n'])('removes native preview translations when l
   expect(translate).toHaveBeenCalledTimes(callCount);
 });
 
-it('prioritizes native X Show more content as soon as the host expands it', async () => {
-  document.body.innerHTML = '<article data-testid="tweet"><a href="/user/status/123"><time>Now</time></a><div><div data-testid="tweetText">Short preview</div><button data-testid="tweet-text-show-more-link">Show more</button></div></article>';
-  const source = document.querySelector<HTMLElement>('[data-testid="tweetText"]');
-  const button = document.querySelector<HTMLButtonElement>('[data-testid="tweet-text-show-more-link"]');
+it.each([
+  '<article data-testid="tweet"><a href="/user/status/123"><time>Now</time></a><div><div data-testid="tweetText">Short preview</div><button data-testid="tweet-text-show-more-link">Show more</button></div></article>',
+  '<div data-navigation-stop><article><a href="/user/status/123">Now</a><div class="whitespace-pre-wrap" dir="auto" lang="en"><span>Short preview</span><button type="button" lang="en">Show more</button></div></article></div>',
+])('prioritizes native X Show more content on expansion (layout %#)', async html => {
+  document.body.innerHTML = html;
+  const source = document.querySelector<HTMLElement>('[data-testid="tweetText"],div[lang]');
+  const button = document.querySelector<HTMLButtonElement>('button');
   if (!source || !button) throw new Error('Missing native X content');
   const translate = vi.spyOn(service, 'section').mockResolvedValue('译文');
   runtime = new RedditRuntime({ ...service.settings, vocabulary: false }, service);

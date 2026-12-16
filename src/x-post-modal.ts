@@ -1,15 +1,16 @@
+import { X_BACK, X_COLUMN } from './x-dom';
 type Data = Record<string, unknown>;
 const data = (value: unknown): Data | undefined => value !== null && (typeof value === 'object' || typeof value === 'function') ? value as Data : undefined;
 export const isXPostPath = (path: string): boolean => /^\/(?:[^/]+\/status|i\/web\/status|i\/thread)\/\d+\/?$/.test(path);
 const isPost = (): boolean => isXPostPath(location.pathname ?? '');
 const marker = 'data-ft-x-native-post';
 const backgroundMarker = 'data-ft-x-post-background';
-const primaryColumn = '[data-testid="primaryColumn"]';
+const primaryColumn = X_COLUMN;
 const postSurface = '[role="dialog"],[data-ft-x-native-post]';
 const hidden = '[aria-hidden="true"],[hidden],[inert]';
 function postColumns(): HTMLElement[] {
   return [...document.querySelectorAll<HTMLElement>(primaryColumn)].filter(column => !column.closest(hidden)
-    && [...column.querySelectorAll('[data-testid="app-bar-back"]')].some(back => back.closest(primaryColumn) === column));
+    && [...column.querySelectorAll(X_BACK)].some(back => back.closest(primaryColumn) === column));
 }
 function activeDialogColumn(columns: readonly HTMLElement[]): HTMLElement | undefined {
   return columns.filter(column => column.closest(postSurface)).at(-1);

@@ -1,3 +1,4 @@
+import { postHref, X_POST, X_TEXT } from './x-dom';
 import type { Kind } from './settings';
 export const OWNED = '[data-ft-owned]';
 const X_ARTICLE = '[data-testid="twitterArticleRichTextView"],[data-testid="longformRichTextComponent"]';
@@ -8,7 +9,7 @@ const RULES: ReadonlyArray<readonly [Kind, string]> = [
   ['title', '[data-testid="twitterArticleTitle"], [data-testid="twitter-article-title"]'],
   // Observe article blocks separately: a whole-article owner starts every
   // paragraph at once and rebuilds the entire document on each partial result.
-  ['body', `[data-testid="tweetText"], :is(${X_ARTICLE}) :is(${X_ARTICLE_BLOCK}), :is(${X_ARTICLE}):not(:has(:is(${X_ARTICLE_BLOCK})))`],
+  ['body', `${X_TEXT}, :is(${X_ARTICLE}) :is(${X_ARTICLE_BLOCK}), :is(${X_ARTICLE}):not(:has(:is(${X_ARTICLE_BLOCK})))`],
   ['body', 'shreddit-post [slot="text-body"], shreddit-post [id$="-post-rtjson-content"], .thing.link > .entry .usertext-body > .md, [data-testid="post-container"] [data-click-id="text"]'],
   ['body', '[data-testid="search-post-with-content-preview"] [data-testid="sdui-post-unit"] > search-telemetry-tracker > a:not([data-testid])'],
   ['comment', 'shreddit-comment [slot="comment"], .thing.comment > .entry .usertext-body > .md, [data-testid="comment"]'],
@@ -89,9 +90,9 @@ export function sourceSnapshot(element: HTMLElement, origins?: Map<Node, HTMLEle
   return result;
 }
 export function contentIdentity(element: HTMLElement): string {
-  const tweet = element.closest('article[data-testid="tweet"]');
+  const tweet = element.closest(X_POST);
   if (tweet) {
-    const href = tweet.querySelector('time')?.closest('a')?.getAttribute('href') ?? '';
+    const href = postHref(tweet);
     const id = /\/status\/(\d+)(?:[/?#]|$)/.exec(href)?.[1];
     if (id) return `x:status:${id}`;
     if (href) return href;
