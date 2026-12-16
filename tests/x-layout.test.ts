@@ -95,6 +95,28 @@ it('restores saved image width on each X Web remount before deferred controls, i
   } finally { vi.useRealTimers(); }
 });
 
+it('collapses ads before scroll idle and releases recycled rows as soon as the ad disappears', async () => {
+  vi.stubGlobal('location', { hostname: 'x.com', pathname: '/home' });
+  document.body.innerHTML = '<main class="max-w-(--x-main-column-width)"></main>';
+  layout = new XLayout(DEFAULTS, vi.fn());
+  window.dispatchEvent(new Event('scroll'));
+  const main = document.querySelector('main')!;
+  main.innerHTML = '<div data-navigation-stop><article><span id="a-promoted">Ad</span></article></div><div data-navigation-stop><article><div id="b-attachments"><span>Loading</span></div></article></div>';
+  await Promise.resolve();
+  const [first, second] = main.children;
+  expect(first?.hasAttribute('data-ft-x-ad')).toBe(true);
+  expect(second?.hasAttribute('data-ft-x-ad')).toBe(false);
+  main.querySelector('#b-attachments span')!.firstChild!.nodeValue = 'Ad from example.com';
+  await Promise.resolve();
+  expect(main.querySelectorAll('[data-ft-x-ad]')).toHaveLength(2);
+  first!.innerHTML = '<article>Normal post</article>';
+  await Promise.resolve();
+  expect(first?.hasAttribute('data-ft-x-ad')).toBe(false);
+  expect(second?.hasAttribute('data-ft-x-ad')).toBe(true);
+  layout.update({ ...DEFAULTS, xHideAds: false });
+  expect(main.querySelector('[data-ft-x-ad]')).toBeNull();
+});
+
 it('reconciles return navigation immediately ahead of the deferred media scan', async () => {
   vi.useFakeTimers();
   const route = { hostname: 'x.com', pathname: '/home' }; vi.stubGlobal('location', route);

@@ -60,6 +60,8 @@ export class XLayout {
     toggle.onclick = () => { const collapsed = !this.settings.xCollapseSidebar; this.update({ ...this.settings, xCollapseSidebar: collapsed }); this.save(collapsed); };
     this.toggle = toggle;
     this.observer = new MutationObserver(records => {
+      if (this.settings.xHideAds) this.ads.update(records);
+      records = records.filter(record => record.type === 'childList' || ['aria-label', 'data-testid', 'src'].includes(record.attributeName ?? ''));
       if (records.every(isOwnedMutation)) return;
       this.videos?.prepareMedia(records);
       this.images?.prepareMedia(records);
@@ -69,9 +71,9 @@ export class XLayout {
       this.work?.render('videos', () => this.videos?.reconcile(), 150);
       this.work?.render('images', () => this.images?.reconcile(), 150);
       this.work?.render('navigation', () => this.scanNavigation(), 150);
-      this.work?.render('ads', () => this.ads.reconcile(this.settings.xHideAds), 150);
     });
-    this.observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'data-testid', 'src'] });
+    this.observer.observe(document.body, { childList: true, subtree: true, characterData: true,
+      attributeFilter: ['aria-label', 'data-testid', 'src', 'id', 'href', 'data-navigation-stop', 'aria-current'] });
     window.addEventListener('keydown', this.exitPost, true);
     window.addEventListener('popstate', this.onRoute);
     this.update(settings);

@@ -1,4 +1,5 @@
 import { X_COLUMN, X_POST, X_TEXT } from './x-dom';
+import { isOwnedMutation } from './dom-mutations';
 function hasAdCard(article: Element): boolean {
   // X also lists a "-promoted" ID in aria-labelledby on organic posts.
   // Require an actual label owned by this post, not the reference alone.
@@ -37,17 +38,53 @@ export function isXAd(article: Element): boolean {
 
 export class XAds {
   private hidden = new Set<HTMLElement>();
+  // Classify only the affected rows before paint, even during momentum scrolling.
+  update(records: MutationRecord[]): void {
+    const roots = new Set<Element>();
+    for (const record of records) {
+      const target = record.target instanceof Element ? record.target : record.target.parentElement;
+      if (!target?.isConnected || record.attributeName === 'src' || record.attributeName === 'aria-label' || isOwnedMutation(record)) continue;
+      if (record.type === 'characterData' && !target.closest('[id$="-promoted"],[id$="-attachments"],[data-testid="tweet"]')) continue;
+      const row = target.closest('[data-navigation-stop],[data-testid="cellInnerDiv"]') ?? target.closest('[data-ft-x-ad]');
+      if (row) roots.add(row);
+      else if (record.type === 'attributes') roots.add(target.closest('article') ?? target);
+      else {
+        const article = target.closest('article');
+        if (article) roots.add(article);
+        else for (const node of record.addedNodes) if (node instanceof Element && node.isConnected) roots.add(node);
+      }
+    }
+    if (!roots.size && !this.hidden.size) return;
+    const articles = new Set<HTMLElement>();
+    for (const root of roots) {
+      if (root instanceof HTMLElement && root.matches('article')) articles.add(root);
+      for (const article of root.querySelectorAll<HTMLElement>('article')) articles.add(article);
+    }
+    this.apply(articles, roots);
+  }
   reconcile(enabled: boolean): void {
+    if (!enabled) { this.destroy(); return; }
+    this.apply(document.querySelectorAll<HTMLElement>(`${X_COLUMN} ${X_POST}`));
+  }
+  private apply(articles: Iterable<HTMLElement>, roots?: Set<Element>): void {
     const next = new Set<HTMLElement>();
-    if (enabled) for (const article of document.querySelectorAll<HTMLElement>(`${X_COLUMN} ${X_POST}`)) {
+    for (const article of articles) {
+      if (roots && (!article.matches(X_POST) || !article.closest(X_COLUMN))) continue;
       if (article.parentElement?.closest('article') || !isXAd(article)) continue;
       const row = article.closest<HTMLElement>('[data-navigation-stop]');
       next.add(row && article.parentElement === row && row.querySelectorAll(':scope > article').length === 1
         ? row : article.closest<HTMLElement>('[data-testid="cellInnerDiv"]') ?? article);
     }
-    for (const node of this.hidden) if (!next.has(node)) node.removeAttribute('data-ft-x-ad');
-    for (const node of next) node.setAttribute('data-ft-x-ad', '');
-    this.hidden = next;
+    const changed = roots && [...roots];
+    for (const node of this.hidden) {
+      if (next.has(node) || (changed && node.isConnected && !changed.some(root => root.contains(node)))) continue;
+      node.removeAttribute('data-ft-x-ad');
+      this.hidden.delete(node);
+    }
+    for (const node of next) {
+      node.toggleAttribute('data-ft-x-ad', true);
+      this.hidden.add(node);
+    }
   }
   destroy(): void { for (const node of this.hidden) node.removeAttribute('data-ft-x-ad'); this.hidden.clear(); }
 }

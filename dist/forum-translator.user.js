@@ -3,7 +3,7 @@
 // @name:en      Forum Translator
 // @description:en Translate Reddit and X paragraph by paragraph, learn advanced vocabulary, and resize media proportionally.
 // @namespace    sunbigfly/forum-translater
-// @version      0.2.22
+// @version      0.2.23
 // @description  逐段翻译 Reddit 与 X，提取六级及以上词汇，支持流式译文、单词收藏和 X 图片视频等比缩放。
 // @homepageURL  https://github.com/sunbigfly/forum-translater
 // @supportURL   https://github.com/sunbigfly/forum-translater/issues
@@ -6650,16 +6650,55 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   }
   var XAds = class {
     hidden = /* @__PURE__ */ new Set();
+    // Classify only the affected rows before paint, even during momentum scrolling.
+    update(records) {
+      const roots = /* @__PURE__ */ new Set();
+      for (const record3 of records) {
+        const target = record3.target instanceof Element ? record3.target : record3.target.parentElement;
+        if (!target?.isConnected || record3.attributeName === "src" || record3.attributeName === "aria-label" || isOwnedMutation(record3)) continue;
+        if (record3.type === "characterData" && !target.closest('[id$="-promoted"],[id$="-attachments"],[data-testid="tweet"]')) continue;
+        const row = target.closest('[data-navigation-stop],[data-testid="cellInnerDiv"]') ?? target.closest("[data-ft-x-ad]");
+        if (row) roots.add(row);
+        else if (record3.type === "attributes") roots.add(target.closest("article") ?? target);
+        else {
+          const article = target.closest("article");
+          if (article) roots.add(article);
+          else for (const node2 of record3.addedNodes) if (node2 instanceof Element && node2.isConnected) roots.add(node2);
+        }
+      }
+      if (!roots.size && !this.hidden.size) return;
+      const articles = /* @__PURE__ */ new Set();
+      for (const root of roots) {
+        if (root instanceof HTMLElement && root.matches("article")) articles.add(root);
+        for (const article of root.querySelectorAll("article")) articles.add(article);
+      }
+      this.apply(articles, roots);
+    }
     reconcile(enabled) {
+      if (!enabled) {
+        this.destroy();
+        return;
+      }
+      this.apply(document.querySelectorAll(`${X_COLUMN} ${X_POST}`));
+    }
+    apply(articles, roots) {
       const next = /* @__PURE__ */ new Set();
-      if (enabled) for (const article of document.querySelectorAll(`${X_COLUMN} ${X_POST}`)) {
+      for (const article of articles) {
+        if (roots && (!article.matches(X_POST) || !article.closest(X_COLUMN))) continue;
         if (article.parentElement?.closest("article") || !isXAd(article)) continue;
         const row = article.closest("[data-navigation-stop]");
         next.add(row && article.parentElement === row && row.querySelectorAll(":scope > article").length === 1 ? row : article.closest('[data-testid="cellInnerDiv"]') ?? article);
       }
-      for (const node2 of this.hidden) if (!next.has(node2)) node2.removeAttribute("data-ft-x-ad");
-      for (const node2 of next) node2.setAttribute("data-ft-x-ad", "");
-      this.hidden = next;
+      const changed = roots && [...roots];
+      for (const node2 of this.hidden) {
+        if (next.has(node2) || changed && node2.isConnected && !changed.some((root) => root.contains(node2))) continue;
+        node2.removeAttribute("data-ft-x-ad");
+        this.hidden.delete(node2);
+      }
+      for (const node2 of next) {
+        node2.toggleAttribute("data-ft-x-ad", true);
+        this.hidden.add(node2);
+      }
     }
     destroy() {
       for (const node2 of this.hidden) node2.removeAttribute("data-ft-x-ad");
@@ -7133,6 +7172,8 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       };
       this.toggle = toggle;
       this.observer = new MutationObserver((records) => {
+        if (this.settings.xHideAds) this.ads.update(records);
+        records = records.filter((record3) => record3.type === "childList" || ["aria-label", "data-testid", "src"].includes(record3.attributeName ?? ""));
         if (records.every(isOwnedMutation)) return;
         this.videos?.prepareMedia(records);
         this.images?.prepareMedia(records);
@@ -7144,9 +7185,13 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         this.work?.render("videos", () => this.videos?.reconcile(), 150);
         this.work?.render("images", () => this.images?.reconcile(), 150);
         this.work?.render("navigation", () => this.scanNavigation(), 150);
-        this.work?.render("ads", () => this.ads.reconcile(this.settings.xHideAds), 150);
       });
-      this.observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-label", "data-testid", "src"] });
+      this.observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributeFilter: ["aria-label", "data-testid", "src", "id", "href", "data-navigation-stop", "aria-current"]
+      });
       window.addEventListener("keydown", this.exitPost, true);
       window.addEventListener("popstate", this.onRoute);
       this.update(settings);
@@ -8242,8 +8287,12 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   }
   & :is([data-testid="tweetText"],div[dir="auto"].whitespace-pre-wrap){
     &, & [data-ft-owned="translation"], & + [data-ft-owned="translation"]{
-      font-size:calc(15 / var(--x-root-font-size,16) * 1rem * var(--x-font-scale,1))!important;
-      line-height:var(--text-body--line-height,20px)!important
+      font-size:calc(var(--ft-post-size,15) / var(--x-root-font-size,16) * 1rem * var(--x-font-scale,1))!important;
+      line-height:var(--text-body--line-height,20px)!important;
+      @media(max-width:700px){
+        --ft-post-size:16;
+        line-height:1.4375!important
+      }
     }
     &:not([data-ft-long-source],[data-ft-collapsed-body]):has([data-ft-owned="translation"]){
       display:block!important;-webkit-line-clamp:unset!important;line-clamp:unset!important;max-height:none!important;overflow:visible!important
