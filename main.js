@@ -3,7 +3,7 @@
 // @name:en      Forum Translator
 // @description:en Translate Reddit and X paragraph by paragraph, learn advanced vocabulary, and resize media proportionally.
 // @namespace    sunbigfly/forum-translater
-// @version      0.2.23
+// @version      0.2.24
 // @description  逐段翻译 Reddit 与 X，提取六级及以上词汇，支持流式译文、单词收藏和 X 图片视频等比缩放。
 // @homepageURL  https://github.com/sunbigfly/forum-translater
 // @supportURL   https://github.com/sunbigfly/forum-translater/issues
@@ -45,8 +45,8 @@
   var X_BACK = `[data-testid="app-bar-back"],${X_WEB_COLUMN} ${webBack}`;
   var X_COLUMN_BACK = `[data-testid="app-bar-back"],${webBack}`;
   function postHref(article) {
-    const timestamp = article.querySelector("time")?.closest("a");
-    if (timestamp?.closest("article") === article) return timestamp.getAttribute("href") ?? "";
+    const timestamp2 = article.querySelector("time")?.closest("a");
+    if (timestamp2?.closest("article") === article) return timestamp2.getAttribute("href") ?? "";
     let fallback = "";
     for (const link2 of article.querySelectorAll('a[href*="/status/"]')) {
       if (link2.closest("article") !== article || link2.closest(`${X_TEXT},[data-ft-owned]`)) continue;
@@ -6018,7 +6018,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
         }
         if (widths.size) {
           const hint = document.createElement("p");
-          hint.textContent = "桌面端单个视频和单张图片分别记忆宽度，拖动边缘也会更新。联排媒体单独记忆整行高度。";
+          hint.textContent = "视频宽度为默认值。拖动单个视频边缘后，相同宽高比的视频共用该宽度。图片宽度和联排高度分别记忆。";
           target.append(hint);
         }
       }
@@ -6787,6 +6787,13 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   var TILE = ".overflow-x-auto > .snap-center";
   var GALLERY_SIZE = "ft:x-gallery-height:v1";
   var GALLERY_HEIGHT = "--ft-x-gallery-height";
+  function videoRatio(root) {
+    const video = root.querySelector("video");
+    const css = root.style.aspectRatio || root.querySelector('[style*="aspect-ratio"]')?.style.aspectRatio || "";
+    const [width, height = 1] = css.split("/").map(Number);
+    const ratio = video?.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : Number(width) / height;
+    return Number.isFinite(ratio) && ratio > 0 ? ratio.toFixed(3) : void 0;
+  }
   function updateTileRatio(tile) {
     const video = tile.querySelector("video");
     const image = tile.querySelector('img[src*="pbs.twimg.com/media/"]');
@@ -6839,6 +6846,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     parents = /* @__PURE__ */ new WeakMap();
     cancelDrag;
     width = DEFAULT_WIDTH;
+    ratioWidths = /* @__PURE__ */ new Map();
     contentListeners = /* @__PURE__ */ new Map();
     coarsePointer = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : void 0;
     automatic() {
@@ -6862,6 +6870,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       if (!root.matches("[data-ft-image-resizable],[data-ft-video-resizable]")) root.style.removeProperty("--ft-ratio");
     }
     unwatch(root) {
+      if (this.site === "x" && this.kind === "video") root.style.removeProperty(this.widthProperty);
       this.contentListeners.get(root)?.();
       this.contentListeners.delete(root);
       root.style.removeProperty("--ft-media-fit-width");
@@ -6872,6 +6881,24 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     attribute;
     get savedWidth() {
       return this.width;
+    }
+    ratioKey(root) {
+      if (this.site !== "x" || this.kind !== "video" || root.matches(TILE)) return;
+      const ratio = videoRatio(root);
+      return ratio && `ft:x-video-width-by-ratio:v1:${ratio}`;
+    }
+    restoreVideoSize(root) {
+      if (this.site !== "x" || this.kind !== "video" || this.cancelDrag) return;
+      const key = this.ratioKey(root);
+      if (key && !this.ratioWidths.has(key)) {
+        const width2 = GM_getValue(key, null);
+        this.ratioWidths.set(key, typeof width2 === "number" && width2 >= 180 && width2 <= 2400 ? width2 : void 0);
+      }
+      const width = key && this.ratioWidths.get(key);
+      const value = width ? `${width}px` : "";
+      if (root.style.getPropertyValue(this.widthProperty) === value) return;
+      root.style.removeProperty("--ft-media-fit-width");
+      root.style.setProperty(this.widthProperty, value);
     }
     saveWidth(width) {
       if (!Number.isFinite(width)) return;
@@ -6886,7 +6913,9 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const prepare = (media) => {
         if (!media.closest(X_COLUMN) || media.closest("[data-ft-owned]")) return;
         const frame = webMediaFrame(media);
-        if (!frame || frame.hasAttribute(this.attribute)) return;
+        if (!frame) return;
+        this.restoreVideoSize(frame);
+        if (frame.hasAttribute(this.attribute)) return;
         if (this.kind === "image" && (frame.closest("[data-ft-video-resizable]") || frame.querySelector(X_VIDEO))) return;
         if (frame.matches(TILE)) updateTileRatio(frame);
         frame.setAttribute(this.attribute, "");
@@ -6903,6 +6932,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     }
     clearPending(keep) {
       for (const frame of this.pendingFrames) if (!keep?.has(frame)) {
+        if (this.kind === "video") frame.style.removeProperty(this.widthProperty);
         frame.removeAttribute(this.attribute);
         this.releaseRatio(frame);
       }
@@ -6949,6 +6979,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       for (const root of desired) {
         const gallery = this.site === "x" && root.matches(TILE);
         if (gallery) updateTileRatio(root);
+        else this.restoreVideoSize(root);
         if (this.roots.has(root)) continue;
         root.setAttribute(this.attribute, "");
         const sizeProperty = gallery ? GALLERY_HEIGHT : this.widthProperty;
@@ -6957,7 +6988,18 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
             document.documentElement.style.setProperty(GALLERY_HEIGHT, `${size}px`);
             GM_setValue(GALLERY_SIZE, size);
           } else {
-            this.saveWidth(size);
+            const key = this.ratioKey(root);
+            if (!key) {
+              this.saveWidth(size);
+              return;
+            }
+            const width = Math.max(180, Math.min(2400, size));
+            this.ratioWidths.set(key, width);
+            GM_setValue(key, width);
+            for (const peer of this.roots.keys()) if (this.ratioKey(peer) === key) {
+              this.restoreVideoSize(peer);
+              if (peer.isConnected) this.fitContent(peer);
+            }
           }
         };
         const controls2 = document.createElement("div");
@@ -7053,7 +7095,10 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           root.addEventListener(event, update, true);
           this.contentListeners.set(root, () => root.removeEventListener(event, update, true));
         } else if (this.kind === "video" && this.site === "x") {
-          const fit = () => this.fitContent(root);
+          const fit = () => {
+            this.restoreVideoSize(root);
+            this.fitContent(root);
+          };
           root.addEventListener("loadedmetadata", fit, true);
           this.contentListeners.set(root, () => root.removeEventListener("loadedmetadata", fit, true));
           this.fitContent(root);
@@ -7995,22 +8040,103 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
     return void 0;
   }
 
+  // src/x-dates.ts
+  var months = "January February March April May June July August September October November December".split(" ");
+  var localClock = new Intl.DateTimeFormat("sv-SE", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  });
+  function localTime(date) {
+    const label = localClock.resolvedOptions().timeZone === "Asia/Shanghai" ? "本地（北京）" : "本地";
+    return label + " " + localClock.format(date);
+  }
+  function timestampDate(link2) {
+    const time = link2.matches("time") ? link2 : link2.querySelector("time");
+    const instant = Date.parse(time?.getAttribute("datetime") ?? "");
+    if (Number.isFinite(instant)) return new Date(instant);
+    const id = /\/status\/(\d{15,19})(?:[/?#]|$)/.exec(link2.closest("a")?.getAttribute("href") ?? "")?.[1];
+    if (id) return new Date(Number(BigInt(id) >> 22n) + 1288834974657);
+  }
+  function postDate(text2, popup2) {
+    const match = /^(?:(\d{1,2}):([0-5]\d)\s*(AM|PM)\s*·\s*)?([A-Za-z]+) (\d{1,2})(?:, (\d{4}))?$/.exec(text2);
+    if (!match?.[4]) return;
+    const [, hour, minute, period, name, day, year] = match;
+    const month = months.findIndex((value) => name === value || name === value.slice(0, 3));
+    if (month < 0 || hour && (!year || +hour < 1 || +hour > 12)) return;
+    const date = new Date(Number(year ?? 2e3), month, Number(day), Number(hour ?? 0) % 12 + (period === "PM" ? 12 : 0), Number(minute ?? 0));
+    if (date.getMonth() !== month) return;
+    if (popup2 && hour) return localTime(date);
+    const calendar = (year ? year + "年" : "") + String(month + 1) + "月" + String(Number(day)) + "日";
+    return hour ? calendar + (period === "AM" ? " 上午" : " 下午") + String(+hour) + ":" + minute : calendar;
+  }
+
   // src/x-interface.ts
   var attributes = ["title", "placeholder", "aria-label"];
-  var excluded2 = 'script,style,code,pre,textarea,[contenteditable]:not([contenteditable="false"]),[data-ft-owned]:not([data-ft-owned="long-post-toggle"]),[data-testid="messageEntry"],[data-message-id],[data-testid="User-Name"],[id$="-author"],.x-middot-group';
+  var excluded2 = 'script,style,code,pre,textarea,[contenteditable]:not([contenteditable="false"]),[data-ft-owned]:not([data-ft-owned="long-post-toggle"]),[data-testid="messageEntry"],[data-message-id],[id$="-author"]';
+  var author = '[data-testid="User-Name"],.x-middot-group';
+  var timestamp = 'article time,article a[id$="-time"],article a[aria-current="page"][href*="/status/"],article a:has(> time)';
+  var popup = '[role="tooltip"],[data-side][class*="--x-tooltip-bg"]';
   var content = '[data-testid="tweetText"],[data-ft-long-remainder],[data-testid="UserDescription"],[data-testid="UserName"],.whitespace-pre-wrap,[dir="auto"]';
   var controls = 'button,[role="button"],[role="menuitem"],[role="tab"],[role="tooltip"],[role="option"]';
   var XInterface = class {
     observer;
+    active;
+    tip;
+    hide = () => {
+      this.tip?.remove();
+      delete this.tip;
+      delete this.active;
+    };
+    hover = (event) => {
+      if (event.pointerType === "touch" || !(event.target instanceof Element)) return;
+      const link2 = event.target.closest(timestamp);
+      if (!link2 || link2 === this.active || link2.closest(excluded2 + ", " + content)) return;
+      const date = timestampDate(link2);
+      if (!date) return;
+      this.hide();
+      this.active = link2;
+      const tip = document.createElement("div");
+      this.tip = tip;
+      tip.dataset.ftOwned = "zone-times";
+      tip.dataset.ftZoneTimes = "";
+      tip.setAttribute("role", "tooltip");
+      tip.textContent = localTime(date);
+      document.body.append(tip);
+      const rect = link2.getBoundingClientRect();
+      const left = rect.left + (rect.width - tip.offsetWidth) / 2;
+      const top = rect.top - tip.offsetHeight - 5;
+      tip.style.left = Math.max(4, Math.min(left, document.documentElement.clientWidth - tip.offsetWidth - 4)) + "px";
+      tip.style.top = Math.max(4, top >= 4 ? top : Math.min(rect.bottom + 5, innerHeight - tip.offsetHeight - 4)) + "px";
+    };
+    leave = (event) => {
+      if (this.active && !(event.relatedTarget instanceof Node && this.active.contains(event.relatedTarget))) this.hide();
+    };
+    escape = (event) => {
+      if (event.key === "Escape") this.hide();
+    };
+    events;
     originals = /* @__PURE__ */ new Map();
     update(enabled) {
       if (enabled === !!this.observer) return;
       if (!enabled) {
+        this.events?.abort();
+        this.hide();
         this.observer?.disconnect();
         delete this.observer;
         for (const node2 of this.originals.keys()) this.restore(node2);
         return;
       }
+      this.events = new AbortController();
+      const options = { capture: true, signal: this.events.signal };
+      document.addEventListener("pointerover", this.hover, options);
+      document.addEventListener("pointerout", this.leave, options);
+      document.addEventListener("keydown", this.escape, options);
+      window.addEventListener("scroll", this.hide, options);
+      window.addEventListener("blur", this.hide, options);
       this.scan(document.body);
       this.observer = new MutationObserver((records) => {
         const added = /* @__PURE__ */ new Set();
@@ -8023,6 +8149,7 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
           } else if (record3.target.isConnected) this.apply(record3.target, record3.attributeName ?? "");
         }
         for (const node2 of added) if (node2.isConnected) this.scan(node2);
+        if (this.active && !this.active.isConnected) this.hide();
         if (removed) {
           for (const node2 of this.originals.keys()) if (!node2.isConnected) this.restore(node2);
         }
@@ -8044,13 +8171,18 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       const value = attr ? element.getAttribute(attr) : node2.nodeValue;
       const previous = this.originals.get(node2);
       if (previous?.get(attr)?.[1] === value) return;
+      if (!attr && previous?.has(attr)) element.removeAttribute("data-ft-zone-times");
       previous?.delete(attr);
       if (!previous?.size) this.originals.delete(node2);
       if (!value || value.length > 180 || !/[a-z]/i.test(value) || element.closest(excluded2)) return;
       if (!attr && element.closest(controls + ", " + content)?.matches(content) && !element.matches(controls)) return;
       const key = value.trim();
-      const label = translateLabel(key, element);
+      const isPopup = !attr && element.matches(popup);
+      const date = isPopup || element.matches(timestamp) ? postDate(key, isPopup || attr === "title") : void 0;
+      if (!date && element.closest(author)) return;
+      const label = date ?? translateLabel(key, element);
       if (!label || label === key) return;
+      if (isPopup && date) element.setAttribute("data-ft-zone-times", "");
       const translated = !attr && node2.nextSibling instanceof Element && node2.nextSibling.matches('a[href="/settings/languages"]') ? label : value.replace(key, () => label);
       const entries = previous ?? /* @__PURE__ */ new Map();
       entries.set(attr, [value, translated]);
@@ -8062,7 +8194,10 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
       for (const [attr, [source, translated]] of this.originals.get(node2) ?? []) {
         if (node2 instanceof Element) {
           if (node2.getAttribute(attr) === translated) node2.setAttribute(attr, source);
-        } else if (node2.nodeValue === translated) node2.nodeValue = source;
+        } else {
+          node2.parentElement?.removeAttribute("data-ft-zone-times");
+          if (node2.nodeValue === translated) node2.nodeValue = source;
+        }
       }
       this.originals.delete(node2);
     }
@@ -8217,6 +8352,13 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
 ){
   justify-content:flex-start!important;gap:28px;flex-wrap:wrap;
   & > div{flex:0 0 auto!important;width:auto!important;margin-inline:0!important}
+  /* Photo viewer sidebars are narrow even on desktop. */
+  @container (max-width:480px){
+    justify-content:space-between!important;gap:0!important;flex-wrap:nowrap;
+    & > div{flex:0 1 auto!important;min-width:0}
+    & .x-engagement-pill{padding-inline:5px!important}
+    & span{font-size:12px;white-space:nowrap}
+  }
   @media(max-width:700px){
     justify-content:space-between!important;gap:0!important;flex-wrap:nowrap!important;min-width:0!important;
     & > div{flex:0 1 auto!important;min-width:0!important}
@@ -8301,6 +8443,10 @@ memoryExample：含word的典型易记英文例句，最好6–12词，以简单
   }
   & [data-ft-owned="translation"]:not(.ft-translation-only){margin-block-start:12px}
 }
+[data-ft-zone-times]{white-space:pre!important;font-variant-numeric:tabular-nums;font-size:13px!important;line-height:1.5!important;padding:5px 10px!important}
+[data-ft-owned="zone-times"]{position:fixed;z-index:2147483646;pointer-events:none;background:var(--x-tooltip-bg,#333);color:var(--x-tooltip-fg,#fff);border-radius:14px;width:max-content}
+body:has(> [data-ft-owned="zone-times"]) [data-ft-zone-times]:not([data-ft-owned]),
+[data-ft-zone-times][data-ending-style]{visibility:hidden!important}
 [data-ft-zh-gap]{display:block;height:6px;line-height:0;overflow:hidden}
 [data-navigation-stop]:has(> article)::before{background-color:transparent!important}
 @media(min-width:701px){
@@ -8321,6 +8467,18 @@ article > [class~="@container/post"] > .flex-col:has(> .gap-2:first-child > .w-1
   & > :first-child > .flex-1 > .justify-between > :last-child{grid-area:1/4;height:var(--text-body--line-height,20px);align-items:center}
   & > :nth-child(2):has(svg[data-icon="icon-settings"]):has(svg[data-icon="icon-logo-grok"]){grid-area:1/3;flex-wrap:wrap;align-self:center}
   & > .whitespace-pre-wrap.text-lead{margin-block-start:calc(-2.5 * var(--spacing,4px))}
+  @container post (max-width:480px){
+    & > :first-child .-ms-12{grid-column:2/4}
+    & > :nth-child(2):has(svg[data-icon="icon-settings"]):has(svg[data-icon="icon-logo-grok"]){
+      grid-area:2/2/3/-1;margin-block-start:-10px;
+      & button{white-space:nowrap}
+    }
+    & > .text-secondary:has(a[href*="/status/"]){
+      grid-column:1/-1;flex-wrap:wrap;
+      & :is(a,span){font-size:12px!important;white-space:nowrap}
+    }
+    & + .mt-3{margin-inline-start:0!important}
+  }
 }
 /* Desktop rails must not reserve space or force a hidden banner onto phones. */
 [data-ft-x-sidebar-collapsed] header[role="banner"]{display:flex!important;position:fixed!important;inset:0 auto 0 0;width:72px!important;z-index:100;align-items:center!important;background:Canvas}

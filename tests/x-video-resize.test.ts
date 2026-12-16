@@ -23,6 +23,40 @@ it.each(['x', 'reddit'] as const)('ignores mobile resize gestures and retains th
   expect(save).toHaveBeenCalledWith(`ft:${site}-video-width:v1`, 410);
   resize.destroy();
 });
+it('remembers X video widths by ratio across posters, playback, remounts and reused frames', () => {
+  const store = new Map<string, unknown>([['ft:x-video-width:v1', 420]]);
+  vi.stubGlobal('GM_getValue', (key: string, fallback: unknown) => store.get(key) ?? fallback);
+  vi.stubGlobal('GM_setValue', (key: string, value: unknown) => store.set(key, value));
+  vi.stubGlobal('innerWidth', 1280);
+  const frames = ['9/16', '0.5625 / 1', '16/9', '4/3', '1/1'].map(aspectRatio => {
+    const frame = document.createElement('div');
+    frame.style.aspectRatio = aspectRatio;
+    frame.append(document.createElement('video'));
+    frame.getBoundingClientRect = () => ({ width: 420, height: 240 } as DOMRect);
+    document.body.append(frame);
+    return frame;
+  });
+  const widths = () => frames.map(frame => frame.style.getPropertyValue('--ft-x-video-width'));
+  let videos = new XVideoResize();
+  videos.reconcile(frames);
+  frames[0]!.querySelector('[data-edge="right"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+  frames[2]!.querySelector('[data-edge="right"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+  expect(widths()).toEqual(['400px', '400px', '440px', '', '']);
+  expect(store.get('ft:x-video-width:v1')).toBe(420);
+  videos.destroy();
+  expect(widths()).toEqual(['', '', '', '', '']);
+  videos = new XVideoResize();
+  videos.reconcile(frames);
+  expect(widths()).toEqual(['400px', '400px', '440px', '', '']);
+  const video = frames[3]!.querySelector('video')!;
+  Object.defineProperties(video, { videoWidth: { value: 720 }, videoHeight: { value: 1280 } });
+  video.dispatchEvent(new Event('loadedmetadata'));
+  frames[0]!.style.aspectRatio = '1/1';
+  videos.reconcile(frames);
+  expect(widths()).toEqual(['', '400px', '440px', '400px', '']);
+  videos.destroy();
+});
+
 it('sizes X Web outer frames without including the author, timestamp or nested playback controls', () => {
   vi.stubGlobal('GM_getValue', (_key: string, fallback: unknown) => fallback);
   document.body.innerHTML = `<main class="max-w-(--x-main-column-width)"><div data-navigation-stop><article>

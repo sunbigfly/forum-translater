@@ -130,7 +130,7 @@ export function mountControls(read: () => Settings, save: (settings: Settings) =
       }
       if (widths.size) {
         const hint = document.createElement('p');
-        hint.textContent = '桌面端单个视频和单张图片分别记忆宽度，拖动边缘也会更新。联排媒体单独记忆整行高度。';
+        hint.textContent = '视频宽度为默认值。拖动单个视频边缘后，相同宽高比的视频共用该宽度。图片宽度和联排高度分别记忆。';
         target.append(hint);
       }
     }

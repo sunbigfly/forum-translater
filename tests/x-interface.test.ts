@@ -2,10 +2,48 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { normalizeSettings } from '../src/settings';
 import { XInterface } from '../src/x-interface';
+import { localTime } from '../src/x-dates';
 import { mountControls } from '../src/ui';
 
 const ui = new XInterface();
 afterEach(() => { ui.update(false); document.body.replaceChildren(); });
+
+it('localizes X timestamps and native hover tips without changing post content or links', async () => {
+  document.body.innerHTML = '<article><a href="/a/status/1" aria-current="page">9:11 AM · Dec 15, 2026</a> · 20 Views<div class="x-middot-group"><a id="a-time">Nov 21</a><span>May 12</span></div><div class="whitespace-pre-wrap">Dec 15, 2026</div><time>19h</time></article>';
+  const link = document.querySelector('a')!;
+  ui.update(true);
+  expect(link.textContent).toBe('2026年12月15日 上午9:11');
+  expect(document.querySelector('#a-time')?.textContent).toBe('11月21日');
+  expect(document.querySelector('span')?.textContent).toBe('May 12');
+  expect(document.querySelector('.whitespace-pre-wrap')?.textContent).toBe('Dec 15, 2026');
+  expect(document.querySelector('time')?.textContent).toBe('19h');
+  const tip = document.createElement('div');
+  tip.className = 'bg-(--x-tooltip-bg)';
+  tip.dataset.side = 'top';
+  tip.textContent = '3:20 PM · Dec 15, 2026';
+  document.body.append(tip);
+  await Promise.resolve();
+  expect(tip.textContent).toMatch(/^本地(?:（.+?）)? 2026-12-15 15:20$/);
+  expect(tip.hasAttribute('data-ft-zone-times')).toBe(true);
+  ui.update(false);
+  expect(link.textContent).toBe('9:11 AM · Dec 15, 2026');
+  expect(link.getAttribute('href')).toBe('/a/status/1');
+  expect(tip.textContent).toBe('3:20 PM · Dec 15, 2026');
+  expect(tip.hasAttribute('data-ft-zone-times')).toBe(false);
+});
+
+it('shows only local time synchronously on hover and removes the popup on leave or disable', () => {
+  document.body.innerHTML = '<article><a id="x-time" href="/pitw174420/status/2132737656035447268">19h</a></article>';
+  const link = document.querySelector('a')!;
+  ui.update(true);
+  link.dispatchEvent(new Event('pointerover', { bubbles: true }));
+  expect(document.querySelector('[data-ft-zone-times]')?.textContent).toBe(localTime(new Date('2026-12-15T07:20:56Z')));
+  link.dispatchEvent(new Event('pointerout', { bubbles: true }));
+  expect(document.querySelector('[data-ft-zone-times]')).toBeNull();
+  link.dispatchEvent(new Event('pointerover', { bubbles: true }));
+  ui.update(false);
+  expect(document.querySelector('[data-ft-zone-times]')).toBeNull();
+});
 
 it('saves the X interface switch and edited width without changing post translation or the other width', () => {
   vi.stubGlobal('location', new URL('https://x.com/home'));
